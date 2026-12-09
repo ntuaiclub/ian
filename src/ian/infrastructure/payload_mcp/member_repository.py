@@ -32,6 +32,7 @@ from ian.infrastructure.payload_mcp.client import (
     PayloadMcpTransportError,
     parse_payload_documents,
 )
+from ian.utils.logging import log_event
 
 
 USER_SELECT = {
@@ -97,6 +98,15 @@ class PayloadMcpMemberRepository:
         except PayloadMcpTransportError as error:
             raise MemberTransportError(str(error)) from error
         except PayloadMcpSchemaError as error:
+            log_event(
+                "operation_failed",
+                "member_repository",
+                level="error",
+                status="error",
+                operation=tool_name,
+                reason="invalid_response_format",
+                error=error,
+            )
             raise MemberSchemaError(str(error)) from error
         except PayloadMcpError as error:
             raise MemberRepositoryError(str(error)) from error
@@ -106,6 +116,21 @@ class PayloadMcpMemberRepository:
         try:
             return [User.model_validate(document) for document in documents]
         except ValidationError as error:
+            log_event(
+                "operation_failed",
+                "member_repository",
+                level="error",
+                status="error",
+                operation="findUsers",
+                reason="invalid_user_schema",
+                validation_errors=[
+                    {"field": issue["loc"], "type": issue["type"]}
+                    for issue in error.errors(
+                        include_input=False, include_context=False, include_url=False
+                    )
+                ],
+                error=error,
+            )
             raise MemberSchemaError("MCP user response violates the schema") from error
 
     @staticmethod
@@ -113,6 +138,21 @@ class PayloadMcpMemberRepository:
         try:
             return [Membership.model_validate(document) for document in documents]
         except ValidationError as error:
+            log_event(
+                "operation_failed",
+                "member_repository",
+                level="error",
+                status="error",
+                operation="findMemberships",
+                reason="invalid_membership_schema",
+                validation_errors=[
+                    {"field": issue["loc"], "type": issue["type"]}
+                    for issue in error.errors(
+                        include_input=False, include_context=False, include_url=False
+                    )
+                ],
+                error=error,
+            )
             raise MemberSchemaError(
                 "MCP membership response violates the schema"
             ) from error
@@ -131,10 +171,11 @@ class PayloadMcpMemberRepository:
             "page": page,
             "select": json.dumps(USER_SELECT, separators=(",", ":")),
         }
+        if user_id is not None:
+            # Direct ID lookup returns unfenced JSON, unlike collection queries.
+            where = {"id": {"equals": user_id}}
         if where is not None:
             arguments["where"] = json.dumps(where, separators=(",", ":"))
-        if user_id is not None:
-            arguments["id"] = user_id
         documents = await self._call_documents("findUsers", arguments)
         return self._parse_users(documents)
 
@@ -238,6 +279,14 @@ class PayloadMcpMemberRepository:
 
         updated = await self.find_user_by_id(user_id)
         if updated is None:
+            log_event(
+                "operation_failed",
+                "member_repository",
+                level="error",
+                status="error",
+                operation="updateUsers",
+                reason="updated_user_missing",
+            )
             raise MemberSchemaError("updated user could not be read back")
         if transport_error is not None and any(
             getattr(updated, field) != value for field, value in fields.items()

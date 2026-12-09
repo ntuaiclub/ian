@@ -28,6 +28,7 @@ from ian.domain.members import Platform
 from ian.infrastructure.payload_mcp.member_repository import (
     DuplicateMemberError,
     MemberRepositoryError,
+    MemberSchemaError,
     MemberTransportError,
     PayloadMcpMemberRepository,
 )
@@ -137,6 +138,42 @@ async def test_update_user_calls_mcp_and_reads_back():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"discord_acc_id": "discord-new"},
+        {"subscribe": None},
+        {"personal_prompt": "concise"},
+    ],
+)
+async def test_update_user_reads_back_using_collection_query(fields):
+    updated_doc = {**user_doc(), **fields}
+
+    class PayloadCaller(QueueCaller):
+        async def call_tool(self, name: str, arguments: dict) -> str:
+            if name == "findUsers" and "id" in arguments:
+                self.calls.append((name, arguments))
+                return f'Resource from collection "users":\n{json.dumps(updated_doc)}'
+            return await super().call_tool(name, arguments)
+
+    caller = PayloadCaller(
+        mcp_text(updated_doc),
+        mcp_text(updated_doc),
+        mcp_text(membership_doc()),
+    )
+    repository = PayloadMcpMemberRepository(caller)
+
+    updated = await repository.update_user(10, fields)
+
+    assert all(getattr(updated, field) == value for field, value in fields.items())
+    assert updated.memberships[0].tier == 2
+    tool, arguments = caller.calls[1]
+    assert tool == "findUsers"
+    assert "id" not in arguments
+    assert json.loads(arguments["where"]) == {"id": {"equals": 10}}
+
+
+@pytest.mark.asyncio
 async def test_update_user_confirms_ambiguous_transport_failure_by_read_back():
     updated_doc = {**user_doc(), "discord_acc_id": "discord-new"}
 
@@ -171,3 +208,63 @@ async def test_update_user_preserves_transport_failure_when_read_back_differs():
 
     with pytest.raises(MemberTransportError):
         await repository.update_user(10, {"discord_acc_id": "discord-new"})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("responses", "operation", "reason", "validation_errors"),
+    [
+        (
+            ["private-response-without-json"],
+            "findUsers",
+            "invalid_response_format",
+            None,
+        ),
+        (
+            [mcp_text({**user_doc(), "emailVerified": "private-invalid-value"})],
+            "findUsers",
+            "invalid_user_schema",
+            [{"field": ["emailVerified"], "type": "bool_parsing"}],
+        ),
+        (
+            [
+                mcp_text(user_doc()),
+                mcp_text({**membership_doc(), "tier": "private-invalid-value"}),
+            ],
+            "findMemberships",
+            "invalid_membership_schema",
+            [{"field": ["tier"], "type": "int_parsing"}],
+        ),
+    ],
+)
+async def test_schema_failures_log_stage_without_private_values(
+    capsys, responses, operation, reason, validation_errors
+):
+    repository = PayloadMcpMemberRepository(QueueCaller(*responses))
+
+    with pytest.raises(MemberSchemaError):
+        await repository.find_user_by_email("test@example.test")
+
+    output = capsys.readouterr().err
+    entry = json.loads(output)
+    assert entry["component"] == "member_repository"
+    assert entry["operation"] == operation
+    assert entry["reason"] == reason
+    assert entry.get("validation_errors") == validation_errors
+    assert "private-" not in output
+    assert "test@example.test" not in output
+    assert "Test User" not in output
+    assert "discord-10" not in output
+
+
+@pytest.mark.asyncio
+async def test_missing_updated_user_logs_read_back_failure(capsys):
+    caller = QueueCaller(mcp_text(user_doc()), mcp_text())
+    repository = PayloadMcpMemberRepository(caller)
+
+    with pytest.raises(MemberSchemaError):
+        await repository.update_user(10, {"discord_acc_id": "discord-new"})
+
+    entry = json.loads(capsys.readouterr().err)
+    assert entry["operation"] == "updateUsers"
+    assert entry["reason"] == "updated_user_missing"
