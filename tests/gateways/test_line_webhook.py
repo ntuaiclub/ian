@@ -195,11 +195,15 @@ def test_process_line_message_task_skips_no_reply_results(
     assert "hello" not in json.dumps(entries)
 
 
-def test_process_line_message_task_replies_with_message_chunks(monkeypatch, capsys):
+@pytest.mark.parametrize("history_outcome", [True, False])
+def test_process_line_message_task_replies_with_chunks_despite_history_failure(
+    monkeypatch, capsys, history_outcome
+):
     response = "x" * 2001
     replies, history = _stub_line_task(
         monkeypatch,
         AgentResult(text=response, should_reply=True),
+        history_outcome=history_outcome,
     )
 
     asyncio.run(
@@ -226,32 +230,6 @@ def test_process_line_message_task_replies_with_message_chunks(monkeypatch, caps
     assert entries[-1]["message_count"] == 2
     assert "user-1" not in json.dumps(entries)
     assert "hello" not in json.dumps(entries)
-
-
-def test_process_line_message_task_ignores_history_failure(monkeypatch):
-    replies, history = _stub_line_task(
-        monkeypatch,
-        AgentResult(text="private agent reply", should_reply=True),
-        history_outcome=False,
-    )
-
-    asyncio.run(
-        line_webhook.process_line_message_task(
-            "reply-token", "user-1", "private question", "chat-1", "1on1"
-        )
-    )
-
-    assert len(replies) == 1
-    assert replies[0][0] == "reply-token"
-    assert history == [
-        {
-            "platform": line_webhook.Platform.LINE,
-            "sender_id": "user-1",
-            "user_name": "Alice",
-            "user_message": "private question",
-            "bot_response": "private agent reply",
-        }
-    ]
 
 
 def test_process_line_message_task_falls_back_to_push_message(

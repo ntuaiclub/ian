@@ -20,6 +20,7 @@
 
 import hashlib
 import json
+from unittest.mock import Mock
 
 import pytest
 from langchain_core.documents import Document
@@ -332,45 +333,23 @@ def test_initialize_rag_system_logs_cache_success(monkeypatch, capsys):
     assert entries[-1]["document_count"] == 1
 
 
-def test_initialize_rag_system_logs_embedding_failure_without_error_message(
-    monkeypatch, capsys
+@pytest.mark.parametrize("stage", ["tokenizer", "embedding_model"])
+def test_initialize_rag_system_logs_initialization_failure_without_private_data(
+    monkeypatch, capsys, stage
 ):
-    monkeypatch.setattr(rag.jieba, "initialize", lambda: None)
-    monkeypatch.setattr(
-        rag,
-        "HuggingFaceEmbeddings",
-        lambda **_kwargs: (_ for _ in ()).throw(
-            RuntimeError("private model detail")
-        ),
+    tokenizer = Mock(
+        side_effect=RuntimeError("private tokenizer detail") if stage == "tokenizer" else None
     )
+    embeddings = Mock(side_effect=RuntimeError("private model detail"))
+    monkeypatch.setattr(rag.jieba, "initialize", tokenizer)
+    monkeypatch.setattr(rag, "HuggingFaceEmbeddings", embeddings)
 
     assert rag.initialize_rag_system() is False
 
     entries = [json.loads(line) for line in capsys.readouterr().err.splitlines()]
     assert entries[-1]["event"] == "job_failed"
-    assert entries[-1]["stage"] == "embedding_model"
+    assert entries[-1]["stage"] == stage
     assert entries[-1]["error_type"] == "RuntimeError"
-    assert "private model detail" not in json.dumps(entries)
-
-
-def test_initialize_rag_system_logs_tokenizer_failure(monkeypatch, capsys):
-    monkeypatch.setattr(
-        rag.jieba,
-        "initialize",
-        lambda: (_ for _ in ()).throw(RuntimeError("private tokenizer detail")),
-    )
-    monkeypatch.setattr(
-        rag,
-        "HuggingFaceEmbeddings",
-        lambda **_kwargs: (_ for _ in ()).throw(
-            AssertionError("embedding should not be initialized")
-        ),
-    )
-
-    assert rag.initialize_rag_system() is False
-
-    entries = [json.loads(line) for line in capsys.readouterr().err.splitlines()]
-    assert entries[-1]["event"] == "job_failed"
-    assert entries[-1]["stage"] == "tokenizer"
-    assert entries[-1]["error_type"] == "RuntimeError"
-    assert "private tokenizer detail" not in json.dumps(entries)
+    assert "private" not in json.dumps(entries)
+    if stage == "tokenizer":
+        embeddings.assert_not_called()

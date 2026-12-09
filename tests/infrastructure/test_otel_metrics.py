@@ -18,6 +18,7 @@
 # along with Ian. If not, see <https://www.gnu.org/licenses/>.
 #
 
+import pytest
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import (
     InMemoryMetricReader,
@@ -86,12 +87,10 @@ def test_configure_metrics_uses_in_memory_reader_without_backend(monkeypatch):
 def test_configure_metrics_rejects_unknown_exporter(monkeypatch):
     monkeypatch.setattr(metrics_module, "_meter_provider", None)
 
-    try:
+    with pytest.raises(
+        ValueError, match="^Unsupported OTEL_METRICS_EXPORTER: private-backend$"
+    ):
         configure_metrics("ian-test", exporter="private-backend")
-    except ValueError as error:
-        assert str(error) == "Unsupported OTEL_METRICS_EXPORTER: private-backend"
-    else:
-        raise AssertionError("unknown exporter must fail fast")
 
 
 def test_exporter_failure_does_not_escape_metric_recording():

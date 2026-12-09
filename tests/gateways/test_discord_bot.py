@@ -20,6 +20,9 @@
 
 import asyncio
 import json
+import subprocess
+import sys
+import textwrap
 from types import SimpleNamespace
 
 import pytest
@@ -27,6 +30,81 @@ import pytest
 from ian.application.agent import AgentResult
 from ian.domain.members import Platform
 from ian.gateways import discord_bot
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Requires POSIX SIGINT handling")
+def test_discord_exits_after_one_sigint_with_idle_dispatcher():
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            textwrap.dedent(
+                """
+                import asyncio
+                import os
+                import signal
+                import threading
+                from types import SimpleNamespace
+
+                from ian.gateways import discord_bot
+                from ian.infrastructure.agent import runtime
+
+                waiting = threading.Event()
+
+                def wait_for_request():
+                    waiting.set()
+                    return runtime.request_queue.get()
+
+                async def workflow():
+                    await asyncio.to_thread(wait_for_request)
+
+                async def start(token, *, reconnect=True):
+                    runtime.start_dispatcher("Test", {})
+                    assert await asyncio.to_thread(waiting.wait, 5)
+                    os.kill(os.getpid(), signal.SIGINT)
+                    await asyncio.Event().wait()
+
+                runtime.run_agentic_workflow = workflow
+                runtime.start_log_processor = lambda: None
+                discord_bot.DISCORD_BOT_TOKEN = "test-token"
+                discord_bot.agent_service = SimpleNamespace(close=runtime.stop_dispatcher)
+                discord_bot.bot.start = start
+                discord_bot.run_discord_bot()
+                assert runtime.loop_agent is None
+                """
+            ),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize("error", [None, RuntimeError("bot failed"), KeyboardInterrupt()])
+def test_run_discord_bot_closes_agent_on_exit(monkeypatch, error):
+    calls = []
+
+    def run(token):
+        assert token == "test-token"
+        calls.append("run")
+        if error is not None:
+            raise error
+
+    monkeypatch.setattr(discord_bot, "DISCORD_BOT_TOKEN", "test-token")
+    monkeypatch.setattr(discord_bot.bot, "run", run)
+    monkeypatch.setattr(
+        discord_bot, "agent_service", SimpleNamespace(close=lambda: calls.append("close"))
+    )
+
+    if error is None:
+        discord_bot.run_discord_bot()
+    else:
+        with pytest.raises(type(error)):
+            discord_bot.run_discord_bot()
+
+    assert calls == ["run", "close"]
 
 
 def _interaction(sent_messages):

@@ -35,21 +35,24 @@ from ian.infrastructure.payload_mcp.client import (
 
 
 @pytest.mark.parametrize(
-    "empty_result",
+    ("text", "expected"),
     [
-        "Found 0 documents",
-        'Collection: "users"\nTotal: 0 documents\nPage: 1 of 1\n',
+        pytest.param('```json\n{"id": 1}\n```', [{"id": 1}], id="single"),
+        pytest.param(
+            '```json\n{"id": 1}\n```\n```json\n{"id": 2}\n```',
+            [{"id": 1}, {"id": 2}],
+            id="multiple",
+        ),
+        pytest.param("Found 0 documents", [], id="empty-found"),
+        pytest.param(
+            'Collection: "users"\nTotal: 0 documents\nPage: 1 of 1\n',
+            [],
+            id="empty-total",
+        ),
     ],
 )
-def test_parse_payload_documents_extracts_fenced_json_and_empty_results(empty_result):
-    assert parse_payload_documents('```json\n{"id": 1}\n```') == [{"id": 1}]
-    assert parse_payload_documents(empty_result) == []
-
-
-def test_parse_payload_documents_extracts_multiple_fenced_documents():
-    text = '```json\n{"id": 1}\n```\n```json\n{"id": 2}\n```'
-
-    assert parse_payload_documents(text) == [{"id": 1}, {"id": 2}]
+def test_parse_payload_documents_extracts_fenced_json_and_empty_results(text, expected):
+    assert parse_payload_documents(text) == expected
 
 
 @pytest.mark.parametrize("text", ["not JSON", "```json\ninvalid\n```"])

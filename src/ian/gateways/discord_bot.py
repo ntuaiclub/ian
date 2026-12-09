@@ -340,4 +340,7 @@ def run_discord_bot() -> None:
             reason="missing_bot_token",
         )
         raise SystemExit(1)
-    bot.run(DISCORD_BOT_TOKEN)
+    try:
+        bot.run(DISCORD_BOT_TOKEN)
+    finally:
+        agent_service.close()

@@ -20,17 +20,62 @@
 
 import threading
 import time
+from collections import Counter
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from queue import Queue
+from uuid import uuid4
 
 from ian.infrastructure.notifications.discord import DiscordHttpClient
-from ian.utils.logging import log_event
+from ian.utils.logging import elapsed_ms, log_event
 
 LOG_CHANNEL_ID = 0
 discord: DiscordHttpClient | None = None
 log_queue: Queue = Queue()
 log_processor_started = False
 local_logging = False
+
+
+def unwrap_exception(exc: BaseException) -> BaseException:
+    if isinstance(exc, BaseExceptionGroup) and len(exc.exceptions) == 1:
+        return unwrap_exception(exc.exceptions[0])
+    return exc
+
+
+@dataclass
+class RequestSummary:
+    platform: str
+    request_id: str = field(default_factory=lambda: uuid4().hex)
+    started_at: float = field(default_factory=time.monotonic)
+    outcome: str = "completed"
+    response_length: int = 0
+    retries: int = 0
+    error_type: str | None = None
+    tool_calls: Counter[str] = field(default_factory=Counter)
+    _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+
+    def record_tool(self, name: str) -> None:
+        with self._lock:
+            self.tool_calls[name] += 1
+
+    def fail(self, error: BaseException) -> None:
+        self.outcome = "error"
+        self.error_type = type(unwrap_exception(error)).__name__
+
+    def emit(self) -> None:
+        with self._lock:
+            tool_calls = dict(self.tool_calls)
+        add_log(
+            "REQUEST_SUMMARY",
+            platform=self.platform,
+            request_id=self.request_id,
+            outcome=self.outcome,
+            duration_ms=elapsed_ms(self.started_at),
+            tool_calls=tool_calls,
+            retries=self.retries,
+            response_length=self.response_length,
+            error_type=self.error_type,
+        )
 
 
 def configure_discord_logging(
@@ -177,104 +222,41 @@ def _send_log_to_discord_sync(log_entry: dict):
 
 
 def format_log_message(log_entry: dict) -> str:
-    """格式化 log 訊息為 terminal 風格"""
-    log_type = log_entry.get("type", "INFO")
-    timestamp = log_entry.get("timestamp", "")
-
-    if log_type == "USER_MESSAGE":
-        user = log_entry.get("user_name", "Unknown")
-        role = log_entry.get("user_role", "")
-        msg = log_entry.get("message", "")
-        platform = log_entry.get("platform", "Unknown")
-        session_id = log_entry.get("session_id", "")[:8] if log_entry.get("session_id") else ""
-        return (
-            f"```\n"
-            f"[{timestamp}] USER_MESSAGE\n"
-            f"├─ Platform : {platform}\n"
-            f"├─ User     : {user}\n"
-            f"├─ Role     : {role}\n"
-            f"├─ Session  : {session_id}...\n"
-            f"└─ Message  : {msg}\n"
-            f"```"
-        )
-
-    if log_type == "TOOL_CALL":
-        tool = log_entry.get("tool_name", "Unknown")
-        args = log_entry.get("args", {})
-        args_str = str(args)[:600] if args else "None"
-        return (
-            f"```\n"
-            f"[{timestamp}] TOOL_CALL\n"
-            f"├─ Tool : {tool}\n"
-            f"└─ Args : {args_str}\n"
-            f"```"
-        )
-
-    if log_type == "TOOL_RESULT":
-        tool = log_entry.get("tool_name", "Unknown")
-        result = str(log_entry.get("result", ""))[:600]
-        return (
-            f"```\n"
-            f"[{timestamp}] TOOL_RESULT\n"
-            f"├─ Tool   : {tool}\n"
-            f"└─ Result : {result}\n"
-            f"```"
-        )
-
-    if log_type == "AGENT_RESPONSE":
-        user = log_entry.get("user_name", "Unknown")
-        response = log_entry.get("response", "")[:800]
-        response_len = len(log_entry.get("response", ""))
-        return (
-            f"```\n"
-            f"[{timestamp}] AGENT_RESPONSE\n"
-            f"├─ To     : {user}\n"
-            f"├─ Length : {response_len} chars\n"
-            f"└─ Response:\n{response}\n"
-            f"```"
-        )
-
-    if log_type == "ERROR":
-        error = log_entry.get("error", "Unknown error")
-        context = log_entry.get("context", "")
-        return (
-            f"```\n"
-            f"[{timestamp}] ERROR\n"
-            f"├─ Context : {context}\n"
-            f"└─ Error   : {error}\n"
-            f"```"
-        )
-
-    if log_type == "SESSION":
-        action = log_entry.get("action", "")
-        user = log_entry.get("user_name", "Unknown")
-        session = log_entry.get("session_id", "")[:12] if log_entry.get("session_id") else ""
-        return (
-            f"```\n"
-            f"[{timestamp}] SESSION_{action.upper()}\n"
-            f"├─ User    : {user}\n"
-            f"└─ Session : {session}...\n"
-            f"```"
-        )
-
-    msg = log_entry.get("message", str(log_entry))
+    """Format the single completion summary sent to the Discord log channel."""
+    tools = ", ".join(
+        f"{name} x{count}" for name, count in sorted(log_entry["tool_calls"].items())
+    ) or "none"
+    error = log_entry["error_type"]
+    error_line = f"Error    : {error}\n" if error else ""
     return (
-        f"```\n"
-        f"[{timestamp}] INFO\n"
-        f"└─ {msg}\n"
-        f"```"
+        "```\n"
+        f"[{log_entry['timestamp']}] REQUEST_SUMMARY\n"
+        f"Platform : {log_entry['platform']}\n"
+        f"Request  : {log_entry['request_id']}\n"
+        f"Status   : {log_entry['outcome']}\n"
+        f"Duration : {log_entry['duration_ms'] / 1000:.2f}s\n"
+        f"Tools    : {tools}\n"
+        f"Retries  : {log_entry['retries']}\n"
+        f"Generated: {log_entry['response_length']} chars\n"
+        f"{error_line}"
+        "```"
     )
 
 
 def add_log(log_type: str, **kwargs):
-    """新增 log 到佇列"""
-    if local_logging:
+    """Keep step events local and queue only request summaries for Discord."""
+    if local_logging or log_type != "REQUEST_SUMMARY":
         log_event(
             "agent_log",
             "agent_logging",
             status="local",
             log_type=log_type,
             tool_name=kwargs.get("tool_name"),
+            details={
+                key: value
+                for key, value in kwargs.items()
+                if key not in {"args", "result"}
+            },
         )
         return
     tz_taipei = timezone(timedelta(hours=8))

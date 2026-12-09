@@ -27,8 +27,7 @@ from unittest.mock import Mock
 import pytest
 
 from ian.application.agent import AgentRequest
-from ian.infrastructure.agent import langgraph
-from ian.infrastructure.agent import runtime
+from ian.infrastructure.agent import langgraph, logging, runtime, sessions
 
 
 class FakeDiscord:
@@ -39,15 +38,19 @@ class FakeDiscord:
 @pytest.mark.asyncio
 async def test_langgraph_adapter_maps_request_to_runtime(monkeypatch):
     calls = []
-    logging = SimpleNamespace(
+    queued = []
+    monkeypatch.setattr(logging, "local_logging", False)
+    monkeypatch.setattr(logging.log_queue, "put", queued.append)
+    logging_module = SimpleNamespace(
         configure_discord_logging=lambda discord, channel: calls.append(
             ("configure", discord, channel)
-        )
+        ),
+        RequestSummary=logging.RequestSummary,
     )
     monkeypatch.setattr(
         langgraph,
         "_load_logging",
-        lambda: logging,
+        lambda: logging_module,
     )
 
     async def chat(*args, **kwargs):
@@ -93,7 +96,11 @@ async def test_langgraph_adapter_maps_request_to_runtime(monkeypatch):
         "platform": "Discord",
         "account_id": "account-1",
         "member": None,
+        "summary": calls[2][2]["summary"],
     }
+    assert len(queued) == 1
+    assert queued[0]["outcome"] == "completed"
+    assert queued[0]["response_length"] == len("agent response")
 
 
 @pytest.mark.asyncio
@@ -130,6 +137,138 @@ async def test_langgraph_adapter_delegates_clear_and_startup(monkeypatch):
         ("start_logs",),
         ("startup_notification",),
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fail", [False, True])
+async def test_agent_request_queues_one_summary_including_all_tool_retries(
+    monkeypatch, fail
+):
+    queued = []
+    monkeypatch.setattr(logging, "local_logging", False)
+    monkeypatch.setattr(logging.log_queue, "put", queued.append)
+    monkeypatch.setattr(runtime, "request_queue", Queue())
+    monkeypatch.setattr(runtime, "dispatcher_future", None)
+    monkeypatch.setattr(runtime, "pending_requests", set())
+    monkeypatch.setattr(runtime, "start_dispatcher", lambda *_args: None)
+    monkeypatch.setattr(runtime, "check_and_update_usage", lambda _id: True)
+    monkeypatch.setattr(runtime, "detect_prompt_injection", lambda _text: False)
+    monkeypatch.setattr(sessions, "sessions", {})
+    monkeypatch.setattr(
+        runtime,
+        "ChatGoogleGenerativeAI",
+        lambda **_kwargs: SimpleNamespace(with_fallbacks=lambda _models: object()),
+    )
+
+    async def get_tools():
+        return []
+
+    monkeypatch.setattr(
+        runtime, "MultiServerMCPClient", lambda _config: SimpleNamespace(get_tools=get_tools)
+    )
+    attempts = {}
+
+    async def invoke(_input, config):
+        session_id = config["configurable"]["thread_id"]
+        attempts[session_id] = attempts.get(session_id, 0) + 1
+        callback = config["callbacks"][0]
+        await asyncio.to_thread(
+            callback.on_tool_start, {"name": "event_retriever"}, "private arguments"
+        )
+        if fail or attempts[session_id] == 1:
+            raise ExceptionGroup("private error", [RuntimeError("private detail")])
+        callback.on_tool_end("private tool result", name="event_retriever")
+        return {"messages": [SimpleNamespace(content="answer" * 40)]}
+
+    monkeypatch.setattr(
+        runtime, "create_agent", lambda **_kwargs: SimpleNamespace(ainvoke=invoke)
+    )
+    adapter = langgraph.LangGraphAgentAdapter(None, 0)
+    monkeypatch.setattr(adapter, "_configure_logging", lambda: logging)
+    worker = asyncio.create_task(runtime.run_agentic_workflow())
+    try:
+        responses = await asyncio.wait_for(
+            asyncio.gather(*(
+                adapter.generate(AgentRequest(
+                    session_id=platform,
+                    user_name="private user",
+                    question="private question",
+                    user_role="visitor",
+                    timestamp=1,
+                    channel_id="private channel",
+                    platform=platform,
+                    account_id="private account",
+                ))
+                for platform in ("Discord", "FB", "LINE")
+            )),
+            timeout=5,
+        )
+    finally:
+        runtime.request_queue.put(None)
+        await asyncio.wait_for(worker, timeout=5)
+
+    for response in responses:
+        if fail:
+            assert "Error occurred" in response
+        else:
+            assert response == "answer" * 40
+    assert len(queued) == 3
+    assert len({entry["request_id"] for entry in queued}) == 3
+    for entry, platform in zip(queued, ("Discord", "FB", "LINE")):
+        assert entry["platform"] == platform
+        assert entry["outcome"] == ("error" if fail else "completed")
+        assert entry["error_type"] == ("RuntimeError" if fail else None)
+        assert entry["tool_calls"] == {"event_retriever": 3 if fail else 2}
+        assert entry["retries"] == (2 if fail else 1)
+        assert entry["response_length"] == len(responses[0])
+        assert entry["duration_ms"] >= 0
+        assert "private" not in str(entry)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["startup_error", "rejected", "rate_limited", "no_response", "cancelled"])
+async def test_agent_summary_covers_requests_without_successful_generation(
+    monkeypatch, outcome
+):
+    queued = []
+    monkeypatch.setattr(logging, "local_logging", False)
+    monkeypatch.setattr(logging.log_queue, "put", queued.append)
+    monkeypatch.setattr(runtime, "start_dispatcher", lambda *_args: None)
+    monkeypatch.setattr(
+        runtime, "detect_prompt_injection", lambda _text: outcome == "rejected"
+    )
+    monkeypatch.setattr(
+        runtime, "check_and_update_usage", lambda _id: outcome != "rate_limited"
+    )
+
+    async def chat(*_args, **_kwargs):
+        if outcome == "startup_error":
+            raise ExceptionGroup("private error", [ConnectionError("private detail")])
+        if outcome == "cancelled":
+            raise asyncio.CancelledError
+        return "[NO_RESPONSE]"
+
+    if outcome not in ("rejected", "rate_limited"):
+        monkeypatch.setattr(runtime, "chat_with_agent", chat)
+    adapter = langgraph.LangGraphAgentAdapter(None, 0)
+    monkeypatch.setattr(adapter, "_configure_logging", lambda: logging)
+    request = AgentRequest("session", "private user", "private question", "visitor", 1, "local", "Discord", "account")
+
+    if outcome == "startup_error":
+        with pytest.raises(ExceptionGroup):
+            await adapter.generate(request)
+    elif outcome == "cancelled":
+        with pytest.raises(asyncio.CancelledError):
+            await adapter.generate(request)
+    else:
+        await adapter.generate(request)
+
+    assert len(queued) == 1
+    assert queued[0]["outcome"] == ("error" if outcome == "startup_error" else outcome)
+    assert queued[0]["tool_calls"] == {}
+    if outcome == "startup_error":
+        assert queued[0]["error_type"] == "ConnectionError"
+    assert "private" not in str(queued)
 
 
 def test_dispatcher_starts_once_without_accumulating_callbacks_across_event_loops(monkeypatch):

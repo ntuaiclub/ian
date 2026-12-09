@@ -20,7 +20,9 @@
 
 import sys
 from types import SimpleNamespace
+from unittest.mock import Mock
 
+import pytest
 from typer.testing import CliRunner
 
 from ian import cli
@@ -51,24 +53,75 @@ def test_cli_lists_service_commands():
     assert "chat" in result.output
 
 
-def test_chat_command_delegates_identity_and_timeout(monkeypatch):
-    calls = []
+@pytest.mark.parametrize(
+    ("args", "module_name", "entrypoint", "kwargs", "expected_components"),
+    [
+        pytest.param(
+            ["chat", "--identity", "staff", "--timeout", "30"],
+            "ian.gateways.local_chat",
+            "run_local_chat",
+            {"identity": cli.ChatIdentity.staff, "timeout": 30},
+            ["chat"],
+            id="chat",
+        ),
+        pytest.param(
+            ["mcp", "--host", "127.0.0.1", "--port", "6000"],
+            "ian.gateways.mcp_server",
+            "run_mcp_server",
+            {"host": "127.0.0.1", "port": 6000},
+            ["mcp"],
+            id="mcp",
+        ),
+        pytest.param(
+            ["serve", "--mcp-port", "6001", "--health-timeout", "10"],
+            "ian.entrypoints.supervisor",
+            "serve_all",
+            {"mcp_port": 6001, "health_timeout": 10},
+            [],
+            id="serve",
+        ),
+        pytest.param(
+            ["webhook", "--platform", "line"],
+            "ian.gateways.webhook_server",
+            "run_webhook_server",
+            {"platform": "line"},
+            ["webhook"],
+            id="webhook",
+        ),
+        pytest.param(
+            ["discord"],
+            "ian.gateways.discord_bot",
+            "run_discord_bot",
+            {},
+            ["discord"],
+            id="discord",
+        ),
+    ],
+)
+def test_service_command_delegates_options_and_configures_metrics(
+    monkeypatch, args, module_name, entrypoint, kwargs, expected_components
+):
+    run = Mock(return_value=0)
     components = _capture_metrics_configuration(monkeypatch)
-    monkeypatch.setattr(
-        "ian.gateways.local_chat.run_local_chat",
-        lambda **kwargs: calls.append(kwargs),
-    )
+    monkeypatch.setitem(sys.modules, module_name, SimpleNamespace(**{entrypoint: run}))
 
-    result = runner.invoke(cli.app, ["chat", "--identity", "staff", "--timeout", "30"])
+    result = runner.invoke(cli.app, args)
 
     assert result.exit_code == 0
-    assert calls == [{"identity": cli.ChatIdentity.staff, "timeout": 30}]
-    assert components == ["chat"]
+    run.assert_called_once_with(**kwargs)
+    assert components == expected_components
 
 
-def test_chat_command_rejects_invalid_identity_and_timeout():
-    assert runner.invoke(cli.app, ["chat", "--identity", "admin"]).exit_code == 2
-    assert runner.invoke(cli.app, ["chat", "--timeout", "0"]).exit_code == 2
+@pytest.mark.parametrize(
+    "args",
+    [
+        pytest.param(["chat", "--identity", "admin"], id="invalid-identity"),
+        pytest.param(["chat", "--timeout", "0"], id="invalid-timeout"),
+        pytest.param(["webhook", "--platform", "slack"], id="invalid-platform"),
+    ],
+)
+def test_service_command_rejects_invalid_options(args):
+    assert runner.invoke(cli.app, args).exit_code == 2
 
 
 def test_configure_service_metrics_builds_component_resource_name(monkeypatch):
@@ -94,35 +147,6 @@ def test_configure_service_metrics_builds_component_resource_name(monkeypatch):
             },
         )
     ]
-
-
-def test_mcp_command_delegates_to_app(monkeypatch):
-    calls = []
-    metrics_components = _capture_metrics_configuration(monkeypatch)
-
-    def fake_main(host="0.0.0.0", port=5191):
-        calls.append({"host": host, "port": port})
-
-    monkeypatch.setitem(
-        sys.modules,
-        "ian.gateways.mcp_server",
-        SimpleNamespace(run_mcp_server=fake_main),
-    )
-
-    result = runner.invoke(
-        cli.app,
-        [
-            "mcp",
-            "--host",
-            "127.0.0.1",
-            "--port",
-            "6000",
-        ],
-    )
-
-    assert result.exit_code == 0
-    assert calls == [{"host": "127.0.0.1", "port": 6000}]
-    assert metrics_components == ["mcp"]
 
 
 def test_reminder_command_delegates_to_app(monkeypatch):
@@ -165,64 +189,3 @@ def test_reminder_daemon_command_delegates_to_daemon_loop(monkeypatch):
     assert result.exit_code == 0
     assert calls == ["daemon"]
     assert metrics_components == ["reminder"]
-
-
-def test_serve_command_delegates_to_app(monkeypatch):
-    calls = []
-
-    def fake_main(mcp_port=5191, health_timeout=90):
-        calls.append({"mcp_port": mcp_port, "health_timeout": health_timeout})
-        return 0
-
-    monkeypatch.setitem(
-        sys.modules,
-        "ian.entrypoints.supervisor",
-        SimpleNamespace(serve_all=fake_main),
-    )
-
-    result = runner.invoke(cli.app, ["serve", "--mcp-port", "6001", "--health-timeout", "10"])
-
-    assert result.exit_code == 0
-    assert calls == [{"mcp_port": 6001, "health_timeout": 10}]
-
-
-def test_webhook_command_accepts_valid_platform(monkeypatch):
-    calls = []
-    metrics_components = _capture_metrics_configuration(monkeypatch)
-
-    def fake_main(platform="all"):
-        calls.append({"platform": platform})
-
-    monkeypatch.setitem(
-        sys.modules,
-        "ian.gateways.webhook_server",
-        SimpleNamespace(run_webhook_server=fake_main),
-    )
-
-    result = runner.invoke(cli.app, ["webhook", "--platform", "line"])
-
-    assert result.exit_code == 0
-    assert calls == [{"platform": "line"}]
-    assert metrics_components == ["webhook"]
-
-
-def test_webhook_command_rejects_unknown_platform(monkeypatch):
-    result = runner.invoke(cli.app, ["webhook", "--platform", "slack"])
-
-    assert result.exit_code == 2
-
-
-def test_discord_command_delegates_to_bot_runner(monkeypatch):
-    calls = []
-    metrics_components = _capture_metrics_configuration(monkeypatch)
-    monkeypatch.setitem(
-        sys.modules,
-        "ian.gateways.discord_bot",
-        SimpleNamespace(run_discord_bot=lambda: calls.append("discord")),
-    )
-
-    result = runner.invoke(cli.app, ["discord"])
-
-    assert result.exit_code == 0
-    assert calls == ["discord"]
-    assert metrics_components == ["discord"]

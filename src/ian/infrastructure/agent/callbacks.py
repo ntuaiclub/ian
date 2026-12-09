@@ -22,7 +22,7 @@ from typing import Any, Dict
 
 from langchain_core.callbacks import BaseCallbackHandler
 
-from ian.infrastructure.agent.logging import add_log
+from ian.infrastructure.agent.logging import RequestSummary, add_log
 from ian.utils.logging import redact_user_content
 
 
@@ -50,9 +50,10 @@ def extract_text_from_output(output) -> str:
 class DiscordLogCallbackHandler(BaseCallbackHandler):
     """LangChain callback handler 用於追蹤工具呼叫"""
 
-    def __init__(self):
+    def __init__(self, summary: RequestSummary | None = None):
         super().__init__()
         self.tool_results: list[str] = []
+        self.summary = summary
 
     def on_tool_start(
         self,
@@ -62,6 +63,8 @@ class DiscordLogCallbackHandler(BaseCallbackHandler):
     ) -> None:
         """工具開始執行時"""
         tool_name = serialized.get("name", "unknown_tool")
+        if self.summary is not None:
+            self.summary.record_tool(tool_name)
         add_log(
             "TOOL_CALL",
             tool_name=tool_name,
