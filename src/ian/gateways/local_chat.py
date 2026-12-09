@@ -20,6 +20,7 @@
 
 import asyncio
 from enum import Enum
+import signal
 import time
 from uuid import uuid4
 
@@ -84,7 +85,12 @@ async def chat_loop(
     try:
         while True:
             try:
-                question = input(f"{identity.value} > ").strip()
+                # asyncio's cancellation handler cannot interrupt blocking input().
+                previous_handler = signal.signal(signal.SIGINT, signal.default_int_handler)
+                try:
+                    question = input(f"{identity.value} > ").strip()
+                finally:
+                    signal.signal(signal.SIGINT, previous_handler)
             except EOFError:
                 typer.echo()
                 return
