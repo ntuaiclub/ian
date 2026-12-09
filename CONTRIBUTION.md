@@ -91,6 +91,8 @@ make docker-down
 - 維持[依賴方向](ARCHITECTURE.md#程式分層)，沿用既有命名、helpers 與測試風格。
 - 只修改任務相關內容，不覆蓋或還原他人的未提交變更。
 - 行為修改需補對應測試；外部 MCP、LLM 與平台 API 優先使用 mock。
+- 相同流程、不同輸入優先使用參數化測試；合併案例時保留行為斷言，並以
+  `uv run pytest --cov-branch` 比對修改前後的行與分支覆蓋率。
 - 設定變更同步更新 [`.env.example`](.env.example)；操作方式變更同步更新相關文件。
 - 日誌、fixtures、文件與 PR 不得含憑證、個資或真實平台帳號 ID。
 

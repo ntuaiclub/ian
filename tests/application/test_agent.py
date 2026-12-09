@@ -74,25 +74,6 @@ async def test_agent_service_returns_normal_response():
 
 
 @pytest.mark.asyncio
-async def test_agent_service_parses_no_response_reaction():
-    service = AgentService(AgentAdapterStub("[NO_RESPONSE:🙏]"))
-
-    result = await service.handle(request())
-
-    assert result.should_reply is False
-    assert result.reaction_emoji == "🙏"
-
-
-@pytest.mark.asyncio
-async def test_agent_service_identifies_usage_limit():
-    service = AgentService(AgentAdapterStub("😌 已達今日使用上限，明天再來。"))
-
-    result = await service.handle(request())
-
-    assert result.reason == "usage_limit"
-
-
-@pytest.mark.asyncio
 async def test_agent_service_delegates_clear_and_startup():
     adapter = AgentAdapterStub()
     service = AgentService(adapter)
@@ -106,22 +87,28 @@ async def test_agent_service_delegates_clear_and_startup():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("response", "outcome"),
+    ("response", "outcome", "should_reply", "emoji", "reason"),
     [
-        ("正常回覆", "success"),
-        ("[NO_RESPONSE]", "no_response"),
-        ("😌 已達今日使用上限，明天再來。", "rate_limited"),
+        ("正常回覆", "success", True, None, None),
+        ("[NO_RESPONSE]", "no_response", False, None, None),
+        ("[NO_RESPONSE:🙏]", "no_response", False, "🙏", None),
+        ("😌 已達今日使用上限，明天再來。", "rate_limited", True, None, "usage_limit"),
     ],
 )
-async def test_agent_service_records_bounded_outcome_and_latency(
-    response,
-    outcome,
+async def test_agent_service_maps_response_and_records_outcome(
+    response, outcome, should_reply, emoji, reason
 ):
     metrics = Mock()
-    service = AgentService(AgentAdapterStub(response), metrics)
+    adapter = AgentAdapterStub(response)
+    service = AgentService(adapter, metrics)
 
-    await service.handle(request())
+    result = await service.handle(request())
 
+    assert result.text == response
+    assert result.should_reply is should_reply
+    assert result.reaction_emoji == emoji
+    assert result.reason == reason
+    assert adapter.requests == [request()]
     metrics.record_agent_call.assert_called_once()
     recorded_outcome, duration = metrics.record_agent_call.call_args.args
     assert recorded_outcome == outcome

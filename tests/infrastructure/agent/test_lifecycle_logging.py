@@ -20,6 +20,7 @@
 
 import asyncio
 import json
+from unittest.mock import Mock
 
 import pytest
 
@@ -30,7 +31,7 @@ def test_local_agent_logging_never_starts_discord_delivery(monkeypatch, capsys):
     monkeypatch.setattr(logging, "local_logging", False)
     monkeypatch.setattr(logging, "log_processor_started", False)
     calls = []
-    monkeypatch.setattr(logging.log_queue, "put", lambda entry: calls.append(entry))
+    monkeypatch.setattr(logging.log_queue, "put", calls.append)
     monkeypatch.setattr(
         logging,
         "_discord_client",
@@ -84,15 +85,11 @@ def test_agent_callbacks_redact_tool_payloads_and_error_messages(monkeypatch):
 
 def test_only_request_summary_is_queued_for_discord(monkeypatch, capsys):
     queued = []
-    sent = []
+    discord = Mock()
+    discord.send_channel_message.return_value.status_code = 200
     monkeypatch.setattr(logging, "local_logging", False)
     monkeypatch.setattr(logging.log_queue, "put", queued.append)
-    class FakeDiscord:
-        def send_channel_message(self, channel_id, message):
-            sent.append(message)
-            return type("Response", (), {"status_code": 200})()
-
-    monkeypatch.setattr(logging, "discord", FakeDiscord())
+    monkeypatch.setattr(logging, "discord", discord)
 
     logging.add_log("USER_MESSAGE", message="private question")
     logging.add_log("SESSION", action="Created")
@@ -114,8 +111,9 @@ def test_only_request_summary_is_queued_for_discord(monkeypatch, capsys):
 
     assert len(queued) == 1
     logging._send_log_to_discord_sync(queued[0])
-    assert len(sent) == 1
-    message = sent[0]
+    discord.send_channel_message.assert_called_once()
+    channel_id, message = discord.send_channel_message.call_args.args
+    assert channel_id == logging.LOG_CHANNEL_ID
     assert "REQUEST_SUMMARY" in message
     assert "request-1" in message
     assert "lookup x1" in message

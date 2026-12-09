@@ -48,19 +48,6 @@ def test_run_once_logs_no_events(monkeypatch, capsys):
         lambda outcome, duration, **counts: metric_records.append((outcome, counts)),
     )
     stub_result(monkeypatch, ReminderRunResult("no_events", (), 0))
-
-    reminder.run_once(target_date=TARGET_DATE)
-
-    completed = json.loads(capsys.readouterr().err.splitlines()[-1])
-    assert completed["status"] == "success"
-    assert completed["event_count"] == 0
-    assert metric_records == [
-        ("success", {"events_found": 0, "members_notified": 0})
-    ]
-
-
-def test_run_once_uses_one_asyncio_boundary(monkeypatch):
-    stub_result(monkeypatch, ReminderRunResult("no_events", (), 0))
     real_run = reminder.asyncio.run
     coroutines = []
 
@@ -73,6 +60,12 @@ def test_run_once_uses_one_asyncio_boundary(monkeypatch):
     reminder.run_once(target_date=TARGET_DATE)
 
     assert len(coroutines) == 1
+    completed = json.loads(capsys.readouterr().err.splitlines()[-1])
+    assert completed["status"] == "success"
+    assert completed["event_count"] == 0
+    assert metric_records == [
+        ("success", {"events_found": 0, "members_notified": 0})
+    ]
 
 
 @pytest.mark.asyncio

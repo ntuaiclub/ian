@@ -95,6 +95,9 @@ For a metrics backend, enable OTLP using [`.env.example`](.env.example) and run
   helpers, and test style.
 - Keep changes focused; do not overwrite or revert others' uncommitted changes.
 - Add tests for behavior changes; prefer mocks for external MCP, LLM, and platform APIs.
+- Prefer parametrized tests for the same flow with different inputs. When merging cases,
+  preserve behavioral assertions and compare line and branch coverage before and after
+  with `uv run pytest --cov-branch`.
 - Update [`.env.example`](.env.example) for configuration changes and relevant docs
   for workflow changes.
 - Keep credentials, personal data, and real platform account IDs out of logs,

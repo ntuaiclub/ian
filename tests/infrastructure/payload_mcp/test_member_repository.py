@@ -120,24 +120,6 @@ async def test_update_user_rejects_non_whitelisted_fields_without_calling_mcp():
 
 
 @pytest.mark.asyncio
-async def test_update_user_calls_mcp_and_reads_back():
-    updated_doc = {**user_doc(), "personal_prompt": "concise"}
-    caller = QueueCaller(
-        mcp_text(updated_doc),
-        mcp_text(updated_doc),
-        mcp_text(membership_doc()),
-    )
-    repository = PayloadMcpMemberRepository(caller)
-
-    updated = await repository.update_user(10, {"personal_prompt": "concise"})
-
-    assert updated.personal_prompt == "concise"
-    assert caller.calls[0][0] == "updateUsers"
-    assert caller.calls[0][1]["id"] == 10
-    assert caller.calls[0][1]["personal_prompt"] == "concise"
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "fields",
     [
@@ -165,6 +147,10 @@ async def test_update_user_reads_back_using_collection_query(fields):
 
     updated = await repository.update_user(10, fields)
 
+    tool, arguments = caller.calls[0]
+    assert tool == "updateUsers"
+    assert arguments["id"] == 10
+    assert all(arguments[field] == value for field, value in fields.items())
     assert all(getattr(updated, field) == value for field, value in fields.items())
     assert updated.memberships[0].tier == 2
     tool, arguments = caller.calls[1]
@@ -174,40 +160,29 @@ async def test_update_user_reads_back_using_collection_query(fields):
 
 
 @pytest.mark.asyncio
-async def test_update_user_confirms_ambiguous_transport_failure_by_read_back():
-    updated_doc = {**user_doc(), "discord_acc_id": "discord-new"}
+@pytest.mark.parametrize("persisted", [True, False])
+async def test_update_user_resolves_ambiguous_transport_failure_by_read_back(persisted):
+    current_doc = {
+        **user_doc(),
+        "discord_acc_id": "discord-new" if persisted else None,
+    }
 
     class AmbiguousCaller(QueueCaller):
         async def call_tool(self, name: str, arguments: dict) -> str:
             self.calls.append((name, arguments))
             if name == "updateUsers":
-                raise MemberTransportError("connection lost after write")
+                raise MemberTransportError("connection lost during write")
             return self.responses.popleft()
 
-    caller = AmbiguousCaller(mcp_text(updated_doc), mcp_text(membership_doc()))
+    caller = AmbiguousCaller(mcp_text(current_doc), mcp_text(membership_doc()))
     repository = PayloadMcpMemberRepository(caller)
 
-    updated = await repository.update_user(10, {"discord_acc_id": "discord-new"})
-
-    assert updated.discord_acc_id == "discord-new"
-
-
-@pytest.mark.asyncio
-async def test_update_user_preserves_transport_failure_when_read_back_differs():
-    current_doc = {**user_doc(), "discord_acc_id": None}
-
-    class FailedCaller(QueueCaller):
-        async def call_tool(self, name: str, arguments: dict) -> str:
-            self.calls.append((name, arguments))
-            if name == "updateUsers":
-                raise MemberTransportError("connection lost before write")
-            return self.responses.popleft()
-
-    caller = FailedCaller(mcp_text(current_doc), mcp_text(membership_doc()))
-    repository = PayloadMcpMemberRepository(caller)
-
-    with pytest.raises(MemberTransportError):
-        await repository.update_user(10, {"discord_acc_id": "discord-new"})
+    if persisted:
+        updated = await repository.update_user(10, {"discord_acc_id": "discord-new"})
+        assert updated.discord_acc_id == "discord-new"
+    else:
+        with pytest.raises(MemberTransportError):
+            await repository.update_user(10, {"discord_acc_id": "discord-new"})
 
 
 @pytest.mark.asyncio

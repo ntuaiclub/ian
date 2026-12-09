@@ -104,39 +104,29 @@ async def test_list_published_applies_utc_date_bounds_and_sorts_results():
 
 
 @pytest.mark.asyncio
-async def test_list_published_fetches_following_page_after_full_page():
+@pytest.mark.parametrize("invalid_first", [False, True])
+async def test_list_published_fetches_next_page_based_on_raw_page_size(invalid_first):
     first_page = [event_document(index) for index in range(1, 101)]
+    if invalid_first:
+        first_page[0]["title"] = " "
     caller = QueueCaller(mcp_text(*first_page), mcp_text(event_document(101)))
 
     events = await PayloadMcpEventRepository(caller).list_published()
 
-    assert len(events) == 101
+    assert [event.id for event in events] == list(range(2 if invalid_first else 1, 102))
     assert [arguments["page"] for _, arguments in caller.calls] == [1, 2]
 
 
 @pytest.mark.asyncio
-async def test_full_raw_page_with_invalid_document_still_fetches_next_page():
-    first_page = [event_document(index) for index in range(1, 101)]
-    first_page[0]["title"] = " "
-    caller = QueueCaller(mcp_text(*first_page), mcp_text(event_document(101)))
-
-    events = await PayloadMcpEventRepository(caller).list_published()
-
-    assert len(events) == 100
-    assert [arguments["page"] for _, arguments in caller.calls] == [1, 2]
-
-
-@pytest.mark.asyncio
-async def test_find_by_id_distinguishes_invalid_document_from_not_found():
-    caller = QueueCaller(mcp_text(event_document(42, title=" ")))
-
-    with pytest.raises(EventSchemaError):
-        await PayloadMcpEventRepository(caller).find_by_id(42)
-
-
-@pytest.mark.asyncio
-async def test_find_by_id_rejects_mismatched_document_id():
-    caller = QueueCaller(mcp_text(event_document(99)))
+@pytest.mark.parametrize(
+    "document",
+    [
+        pytest.param(event_document(42, title=" "), id="invalid-document"),
+        pytest.param(event_document(99), id="mismatched-id"),
+    ],
+)
+async def test_find_by_id_rejects_invalid_or_mismatched_document(document):
+    caller = QueueCaller(mcp_text(document))
 
     with pytest.raises(EventSchemaError):
         await PayloadMcpEventRepository(caller).find_by_id(42)

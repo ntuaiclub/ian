@@ -39,12 +39,17 @@ from ian.utils.logging import (
 )
 
 
-def test_structured_logger_emits_json_line_with_standard_fields():
+@pytest.mark.parametrize(
+    "now",
+    [
+        pytest.param(datetime(2026, 7, 13, 9, 2, 3, tzinfo=TZ_TPE), id="taipei"),
+        pytest.param(datetime(2026, 7, 13, 9, 2, 3), id="naive"),
+        pytest.param(datetime(2026, 7, 13, 1, 2, 3, tzinfo=UTC), id="utc"),
+    ],
+)
+def test_structured_logger_emits_json_line_with_standard_fields(now):
     stream = io.StringIO()
-    logger = StructuredLogger(
-        stream=stream,
-        clock=lambda: datetime(2026, 7, 13, 9, 2, 3, tzinfo=TZ_TPE),
-    )
+    logger = StructuredLogger(stream=stream, clock=lambda: now)
 
     entry = logger.emit(
         "request_completed",
@@ -76,30 +81,6 @@ def test_shared_logger_preserves_stderr_console_workflow(capsys):
     captured = capsys.readouterr()
     assert captured.out == ""
     assert json.loads(captured.err)["event"] == "service_started"
-
-
-def test_structured_logger_interprets_naive_clock_in_project_timezone():
-    stream = io.StringIO()
-    logger = StructuredLogger(
-        stream=stream,
-        clock=lambda: datetime(2026, 7, 13, 9, 2, 3),
-    )
-
-    logger.emit("service_started", "reminder")
-
-    assert json.loads(stream.getvalue())["timestamp"] == "2026-07-13T09:02:03+08:00"
-
-
-def test_structured_logger_converts_aware_clock_to_project_timezone():
-    stream = io.StringIO()
-    logger = StructuredLogger(
-        stream=stream,
-        clock=lambda: datetime(2026, 7, 13, 1, 2, 3, tzinfo=UTC),
-    )
-
-    logger.emit("service_started", "reminder")
-
-    assert json.loads(stream.getvalue())["timestamp"] == "2026-07-13T09:02:03+08:00"
 
 
 def test_structured_logger_emits_one_json_object_per_line():
