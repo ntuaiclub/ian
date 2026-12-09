@@ -22,6 +22,8 @@ from enum import Enum
 
 import typer
 
+from ian.gateways.local_chat import ChatIdentity
+
 app = typer.Typer(help="NTUAI Agent service commands.")
 
 
@@ -98,6 +100,18 @@ def discord() -> None:
     from ian.gateways.discord_bot import run_discord_bot
 
     run_discord_bot()
+
+
+@app.command()
+def chat(
+    identity: ChatIdentity = typer.Option(ChatIdentity.visitor, "--identity", help="Test identity."),
+    timeout: int = typer.Option(120, "--timeout", min=1, help="Request timeout in seconds."),
+) -> None:
+    """Chat locally using test platform identities (real tools and services)."""
+    _configure_service_metrics("chat")
+    from ian.gateways.local_chat import run_local_chat
+
+    run_local_chat(identity=identity, timeout=timeout)
 
 
 @app.command()

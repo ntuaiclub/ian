@@ -45,22 +45,27 @@ def _load_sessions():
 class LangGraphAgentAdapter:
     """Application adapter over Ian's queue-based LangGraph runtime."""
 
-    def __init__(self, discord: DiscordHttpClient, log_channel_id: int):
+    def __init__(self, discord: DiscordHttpClient | None, log_channel_id: int):
         self._discord = discord
         self._log_channel_id = log_channel_id
+        self._runtime_started = False
 
     def _configure_logging(self):
         agent_logging = _load_logging()
-        agent_logging.configure_discord_logging(
-            self._discord,
-            self._log_channel_id,
-        )
+        if self._discord is None:
+            agent_logging.configure_local_logging()
+        else:
+            agent_logging.configure_discord_logging(
+                self._discord,
+                self._log_channel_id,
+            )
         return agent_logging
 
     async def generate(self, request: AgentRequest) -> str:
         self._configure_logging()
         runtime = _load_runtime()
         runtime.start_dispatcher(request.user_name, {"timestamp": request.timestamp})
+        self._runtime_started = True
         return await runtime.chat_with_agent(
             request.session_id,
             request.user_name,
@@ -81,3 +86,8 @@ class LangGraphAgentAdapter:
         agent_logging = self._configure_logging()
         await asyncio.to_thread(agent_logging.start_log_processor)
         await asyncio.to_thread(agent_logging.send_startup_notification)
+
+    def close(self) -> None:
+        if self._runtime_started:
+            _load_runtime().stop_dispatcher()
+            self._runtime_started = False

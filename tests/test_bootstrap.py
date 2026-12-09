@@ -25,6 +25,8 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 import ian.bootstrap as bootstrap
 from ian.bootstrap import build_application
 from ian.application.metrics import ApplicationMetrics
@@ -70,6 +72,9 @@ class FakeAgentAdapter:
     async def startup(self):
         raise AssertionError("composition must not start agent threads")
 
+    def close(self):
+        raise AssertionError("composition must not close the agent")
+
 
 class FakeChatHistoryWriter:
     def append(self, entry):
@@ -87,7 +92,12 @@ class FakeMetricSink:
         raise AssertionError("composition must not record metrics")
 
 
-def test_build_application_composes_dependencies_without_io():
+@pytest.mark.parametrize("local_chat", [False, True])
+def test_build_application_composes_dependencies_without_io(local_chat, monkeypatch):
+    def unexpected_discord_client(*args, **kwargs):
+        raise AssertionError("injected adapters must not create a Discord client")
+
+    monkeypatch.setattr(bootstrap, "DiscordHttpClient", unexpected_discord_client)
     operational = FakeOperationalNotifier()
     agent = FakeAgentAdapter()
     chat_history = FakeChatHistoryWriter()
@@ -99,6 +109,7 @@ def test_build_application_composes_dependencies_without_io():
         agent,
         chat_history_writer=chat_history,
         metrics=metrics,
+        local_chat=local_chat,
     )
 
     assert isinstance(application.events.repository, PayloadMcpEventRepository)
@@ -132,6 +143,29 @@ def test_get_application_builds_default_graph_once(monkeypatch):
     assert bootstrap.get_application() is application
     assert bootstrap.get_application() is application
     assert calls == [True]
+
+
+def test_build_application_local_chat_composes_local_logging_without_io(monkeypatch):
+    calls = []
+    adapter = FakeAgentAdapter()
+
+    def build_adapter(discord, channel_id):
+        calls.append((discord, channel_id))
+        return adapter
+
+    def unexpected_discord_client(*args, **kwargs):
+        raise AssertionError("local Agent and injected senders do not need Discord")
+
+    monkeypatch.setattr(bootstrap, "DiscordHttpClient", unexpected_discord_client)
+    monkeypatch.setattr(bootstrap, "LangGraphAgentAdapter", build_adapter)
+    application = build_application(
+        caller=FakeCaller(),
+        notification_sender=FakeSender(),
+        operational_notifier=FakeOperationalNotifier(),
+        local_chat=True,
+    )
+    assert application.agent.adapter is adapter
+    assert calls == [(None, 0)]
 
 
 def test_default_composition_keeps_agent_runtime_lazy():

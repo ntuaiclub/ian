@@ -39,6 +39,7 @@ def test_config_loads_project_dotenv_before_reading_environment(monkeypatch, tmp
                 "DISCORD_LOG_CHANNEL_ID=789",
                 "STAFF_NOTIFICATION_CHANNEL_ID=999",
                 "MCP_PORT=6001",
+                "MCP_SERVER_URL=http://localhost:6001/mcp",
                 "DISCORD_ALLOWED_CHANNELS=123, 456",
                 "GOOGLE_API_KEY=google-key",
                 "PAGE_ACCESS_TOKEN=page-token",
@@ -56,6 +57,7 @@ def test_config_loads_project_dotenv_before_reading_environment(monkeypatch, tmp
         "DISCORD_LOG_CHANNEL_ID",
         "STAFF_NOTIFICATION_CHANNEL_ID",
         "MCP_PORT",
+        "MCP_SERVER_URL",
         "DISCORD_ALLOWED_CHANNELS",
         "GOOGLE_API_KEY",
         "PAGE_ACCESS_TOKEN",
@@ -80,6 +82,7 @@ def test_config_loads_project_dotenv_before_reading_environment(monkeypatch, tmp
     assert module.DISCORD_LOG_CHANNEL_ID_INT == 789
     assert module.STAFF_NOTIFICATION_CHANNEL_ID == "999"
     assert module.MCP_PORT == 6001
+    assert module.MCP_SERVER_URL == "http://localhost:6001/mcp"
     assert module.ALLOWED_DISCORD_CHANNELS == ["123", "456"]
     assert module.GOOGLE_API_KEY == "google-key"
     assert module.PAGE_ACCESS_TOKEN == "page-token"

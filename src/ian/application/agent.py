@@ -55,6 +55,8 @@ class AgentPort(Protocol):
 
     async def startup(self) -> None: ...
 
+    def close(self) -> None: ...
+
 
 class AgentService:
     def __init__(
@@ -98,3 +100,6 @@ class AgentService:
 
     async def startup(self) -> None:
         await self.adapter.startup()
+
+    def close(self) -> None:
+        self.adapter.close()

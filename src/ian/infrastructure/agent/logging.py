@@ -30,15 +30,22 @@ LOG_CHANNEL_ID = 0
 discord: DiscordHttpClient | None = None
 log_queue: Queue = Queue()
 log_processor_started = False
+local_logging = False
 
 
 def configure_discord_logging(
     client: DiscordHttpClient,
     channel_id: int,
 ) -> None:
-    global discord, LOG_CHANNEL_ID
+    global discord, LOG_CHANNEL_ID, local_logging
     discord = client
     LOG_CHANNEL_ID = channel_id
+    local_logging = False
+
+
+def configure_local_logging() -> None:
+    global local_logging
+    local_logging = True
 
 
 def _discord_client() -> DiscordHttpClient:
@@ -50,7 +57,7 @@ def _discord_client() -> DiscordHttpClient:
 def start_log_processor():
     """啟動 log 處理器背景線程（只需呼叫一次）"""
     global log_processor_started
-    if log_processor_started:
+    if local_logging or log_processor_started:
         return
     log_processor_started = True
     thread = threading.Thread(target=_process_log_queue_sync, daemon=True)
@@ -66,6 +73,8 @@ def start_log_processor():
 
 def send_startup_notification():
     """發送系統啟動通知到 Discord log channel"""
+    if local_logging:
+        return
     try:
         tz_taipei = timezone(timedelta(hours=8))
         timestamp = datetime.now(tz_taipei).strftime("%Y-%m-%d %H:%M:%S")
@@ -259,6 +268,15 @@ def format_log_message(log_entry: dict) -> str:
 
 def add_log(log_type: str, **kwargs):
     """新增 log 到佇列"""
+    if local_logging:
+        log_event(
+            "agent_log",
+            "agent_logging",
+            status="local",
+            log_type=log_type,
+            tool_name=kwargs.get("tool_name"),
+        )
+        return
     tz_taipei = timezone(timedelta(hours=8))
     timestamp = datetime.now(tz_taipei).strftime("%H:%M:%S")
     log_entry = {"type": log_type, "timestamp": timestamp, **kwargs}

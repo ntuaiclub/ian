@@ -21,16 +21,16 @@
 import asyncio
 import threading
 import time
-from concurrent.futures import Future
+from concurrent.futures import Future, InvalidStateError
 from datetime import datetime, timedelta, timezone
-from queue import Queue
+from queue import Empty, Queue
 
 from langchain.agents import create_agent
 from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain_mcp_adapters.client import MultiServerMCPClient
 from langgraph.checkpoint.memory import MemorySaver
 
-from ian.config import GOOGLE_API_KEY
+from ian.config import GOOGLE_API_KEY, MCP_SERVER_URL
 from ian.domain.injection import INJECTION_REJECTION_MSG, detect_prompt_injection
 from ian.domain.members import User
 from ian.domain.urls import URL_PLACEHOLDER, validate_urls_in_response
@@ -71,6 +71,10 @@ def _validate_agent_response_urls(response: str, tool_results: list[str]) -> str
 loop_agent = None
 dispatcher_started = False
 dispatcher_lock = threading.Lock()
+dispatcher_future: Future | None = None
+dispatcher_thread: threading.Thread | None = None
+pending_requests: set[Future] = set()
+pending_requests_lock = threading.Lock()
 
 """
 MCP tools with single agent executor
@@ -87,11 +91,8 @@ request_queue: Queue[
         str,
         User | None,
         Future,
-    ]
+    ] | None
 ] = Queue()
-
-
-MCP_SERVER_URL = "http://localhost:5191/mcp"
 
 mcp_config = {
     "Retriever": {
@@ -126,6 +127,9 @@ async def run_agentic_workflow():
     tools = await client.get_tools()
     try:
         while True:
+            queued_request = await asyncio.to_thread(request_queue.get)
+            if queued_request is None:
+                break
             (
                 session_id,
                 user_name,
@@ -137,9 +141,7 @@ async def run_agentic_workflow():
                 account_id,
                 member,
                 fut,
-            ) = await asyncio.to_thread(request_queue.get)
-            if session_id is None:
-                break
+            ) = queued_request
             invocation_started_at = time.monotonic()
             correlation_id = hash_identifier(session_id)
 
@@ -369,7 +371,7 @@ async def run_agentic_workflow():
                         break
 
                     except BaseException as invoke_error:
-                        if isinstance(invoke_error, (KeyboardInterrupt, SystemExit)):
+                        if isinstance(invoke_error, (asyncio.CancelledError, KeyboardInterrupt, SystemExit)):
                             raise
                         last_invoke_error = invoke_error
                         root_cause = _unwrap_exception(invoke_error)
@@ -394,7 +396,8 @@ async def run_agentic_workflow():
                             # 所有重試都失敗，拋出讓外層處理
                             raise
 
-                fut.set_result(parsed_agent_response)
+                if not fut.done():
+                    fut.set_result(parsed_agent_response)
 
                 log_event(
                     "agent_completed",
@@ -415,7 +418,7 @@ async def run_agentic_workflow():
                 )
 
             except BaseException as error_msg:
-                if isinstance(error_msg, (KeyboardInterrupt, SystemExit)):
+                if isinstance(error_msg, (asyncio.CancelledError, KeyboardInterrupt, SystemExit)):
                     raise
                 # Log 錯誤（展開 ExceptionGroup 以顯示真正的根因）
                 root_cause = _unwrap_exception(error_msg)
@@ -440,17 +443,36 @@ async def run_agentic_workflow():
                 # 導致後續請求因 INVALID_CHAT_HISTORY 持續失敗
                 with sessions_lock:
                     reset_session_agent(session_id, user_name)
-                fut.set_result(
-                    "⚠️ 發生錯誤，請稍後再試。\nError occurred, please try again later."
-                )
+                if not fut.done():
+                    fut.set_result(
+                        "⚠️ 發生錯誤，請稍後再試。\nError occurred, please try again later."
+                    )
     finally:
         if hasattr(client, "aclose"):
             await client.aclose()
 
 
+def _on_dispatcher_done(workflow: Future) -> None:
+    if workflow.cancelled():
+        error = RuntimeError("Agent dispatcher was cancelled")
+    else:
+        error = workflow.exception() or RuntimeError(
+            "Agent dispatcher stopped before responding"
+        )
+    with pending_requests_lock:
+        requests = tuple(pending_requests)
+        pending_requests.clear()
+    for request in requests:
+        try:
+            request.set_exception(error)
+        except InvalidStateError:
+            # Completion or caller cancellation can race with dispatcher shutdown.
+            continue
+
+
 def start_dispatcher(user_name: str, current_time):
     """啟動事件循環線程（event-loop thread），首次呼叫時建立。"""
-    global loop_agent, dispatcher_started
+    global loop_agent, dispatcher_started, dispatcher_future, dispatcher_thread
 
     # 確保 log processor 已啟動
     start_log_processor()
@@ -463,7 +485,9 @@ def start_dispatcher(user_name: str, current_time):
             loop_agent = loop
             t = threading.Thread(target=lambda: loop.run_forever(), daemon=True)
             t.start()
-            asyncio.run_coroutine_threadsafe(run_agentic_workflow(), loop)
+            dispatcher_thread = t
+            dispatcher_future = asyncio.run_coroutine_threadsafe(run_agentic_workflow(), loop)
+            dispatcher_future.add_done_callback(_on_dispatcher_done)
             log_event(
                 "service_started",
                 "agent_runtime",
@@ -481,6 +505,49 @@ def start_dispatcher(user_name: str, current_time):
                 job="start_dispatcher",
                 error=error,
             )
+            raise
+
+
+async def _shutdown_dispatcher() -> None:
+    tasks = asyncio.all_tasks() - {asyncio.current_task()}
+    for task in tasks:
+        task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
+    loop = asyncio.get_running_loop()
+    await loop.shutdown_asyncgens()
+    await loop.shutdown_default_executor()
+
+
+def stop_dispatcher() -> None:
+    """Stop the dispatcher owned by a local chat process."""
+    global loop_agent, dispatcher_started, dispatcher_future, dispatcher_thread
+    with dispatcher_lock:
+        if loop_agent is None:
+            return
+        # Release an executor thread waiting on the blocking queue before joining it.
+        request_queue.put(None)
+        try:
+            asyncio.run_coroutine_threadsafe(
+                _shutdown_dispatcher(), loop_agent
+            ).result(timeout=10)
+        finally:
+            loop_agent.call_soon_threadsafe(loop_agent.stop)
+            if dispatcher_thread is not None:
+                dispatcher_thread.join(timeout=10)
+                if dispatcher_thread.is_alive():
+                    raise RuntimeError("Agent dispatcher did not stop")
+            loop_agent.close()
+            loop_agent = None
+            dispatcher_started = False
+            dispatcher_future = None
+            dispatcher_thread = None
+            while True:
+                try:
+                    queued_request = request_queue.get_nowait()
+                except Empty:
+                    break
+                if queued_request is not None and not queued_request[-1].done():
+                    queued_request[-1].cancel()
 
 
 async def chat_with_agent(
@@ -542,18 +609,27 @@ async def chat_with_agent(
         account_id=account_id,
         message_length=len(question),
     )
-    request_queue.put(
-        (
-            session_id,
-            user_name,
-            question,
-            user_role,
-            timestamp,
-            channel_id,
-            platform,
-            account_id,
-            member,
-            fut,
-        )
-    )
-    return await asyncio.wrap_future(fut)
+    try:
+        with pending_requests_lock:
+            if dispatcher_future is not None and dispatcher_future.done():
+                dispatcher_future.result()
+                raise RuntimeError("Agent dispatcher stopped before responding")
+            pending_requests.add(fut)
+            request_queue.put(
+                (
+                    session_id,
+                    user_name,
+                    question,
+                    user_role,
+                    timestamp,
+                    channel_id,
+                    platform,
+                    account_id,
+                    member,
+                    fut,
+                )
+            )
+        return await asyncio.wrap_future(fut)
+    finally:
+        with pending_requests_lock:
+            pending_requests.discard(fut)
