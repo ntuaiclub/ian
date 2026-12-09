@@ -88,6 +88,7 @@ class FAQView(discord.ui.View):
                     platform="Discord",
                     account_id=str(user.id),
                     member=member,
+                    correlation_id=correlation_id,
                 )
             )
             if not agent_result.should_reply:
@@ -106,7 +107,9 @@ class FAQView(discord.ui.View):
                     await interaction.followup.send(agent_result.reaction_emoji)
                 return
             await interaction.followup.send(agent_result.text)
-            metrics_service.record_gateway_message("discord", "success")
+            metrics_service.record_gateway_message(
+                "discord", "error" if agent_result.reason == "error" else "success"
+            )
             log_event(
                 "reply_sent",
                 "discord_bot",
@@ -246,6 +249,7 @@ async def ask(interaction: discord.Interaction, prompt: str):
                 platform="Discord",
                 account_id=str(user.id),
                 member=member,
+                correlation_id=correlation_id,
             )
         )
         if not agent_result.should_reply:
@@ -264,7 +268,9 @@ async def ask(interaction: discord.Interaction, prompt: str):
                 await interaction.followup.send(agent_result.reaction_emoji)
             return
         await interaction.followup.send(agent_result.text)
-        metrics_service.record_gateway_message("discord", "success")
+        metrics_service.record_gateway_message(
+            "discord", "error" if agent_result.reason == "error" else "success"
+        )
         chat_history_service.record(
             platform=Platform.DISCORD,
             sender_id=str(user.id),

@@ -56,6 +56,7 @@ def request():
         channel_id="channel-1",
         platform="Discord",
         account_id="account-1",
+        correlation_id="request-1",
     )
 
 

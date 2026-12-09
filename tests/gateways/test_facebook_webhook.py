@@ -21,6 +21,7 @@
 import asyncio
 import json
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -167,7 +168,7 @@ def test_process_message_task_handles_no_response_reactions(
         "send_reaction",
         lambda sender_id, message_id, emoji, _correlation_id=None: reactions.append(
             (sender_id, message_id, emoji)
-        ),
+        ) or True,
     )
     monkeypatch.setattr(
         facebook_webhook,
@@ -206,8 +207,9 @@ def test_process_message_task_handles_no_response_reactions(
 
 
 @pytest.mark.parametrize("history_outcome", [True, False])
+@pytest.mark.parametrize("agent_error", [False, True])
 def test_process_message_task_records_reply_without_changing_delivery(
-    monkeypatch, history_outcome
+    monkeypatch, history_outcome, agent_error
 ):
     typing_calls = []
     sent_messages = []
@@ -217,7 +219,10 @@ def test_process_message_task_records_reply_without_changing_delivery(
         typing_calls.append((recipient_id, action))
 
     async def fake_agent(_request):
-        return AgentResult(text="private answer", should_reply=True)
+        return AgentResult(
+            text="private answer", should_reply=True,
+            reason="error" if agent_error else None,
+        )
 
     async def find_member(*_args):
         return None
@@ -235,13 +240,15 @@ def test_process_message_task_records_reply_without_changing_delivery(
     monkeypatch.setattr(
         facebook_webhook,
         "send_message",
-        lambda *args: sent_messages.append(args),
+        lambda *args: sent_messages.append(args) or True,
     )
     monkeypatch.setattr(
         facebook_webhook,
         "chat_history_service",
         SimpleNamespace(record=record_history),
     )
+    metrics = Mock()
+    monkeypatch.setattr(facebook_webhook, "metrics_service", metrics)
 
     asyncio.run(
         facebook_webhook.process_message_task(
@@ -264,6 +271,9 @@ def test_process_message_task_records_reply_without_changing_delivery(
             "bot_response": "private answer",
         }
     ]
+    metrics.record_gateway_message.assert_called_once_with(
+        "facebook", "error" if agent_error else "success"
+    )
 
 
 @pytest.mark.parametrize(
@@ -285,10 +295,11 @@ def test_send_message_emits_correlated_redacted_result(
         ),
     )
 
-    facebook_webhook.send_message(
+    delivered = facebook_webhook.send_message(
         "sender-1", "private reply", correlation_id="sha256:correlation"
     )
 
+    assert delivered is (status_code == 200)
     entry = json.loads(capsys.readouterr().err)
     assert entry["event"] == expected_event
     assert entry["status"] == expected_status
@@ -296,3 +307,36 @@ def test_send_message_emits_correlated_redacted_result(
     assert "sender-1" not in json.dumps(entry)
     assert "private reply" not in json.dumps(entry)
     assert "private response body" not in json.dumps(entry)
+
+
+@pytest.mark.parametrize("failure", [500, "connection"])
+@pytest.mark.parametrize("reaction", [False, True])
+def test_failed_delivery_never_counts_success_or_records_history(
+    monkeypatch, failure, reaction
+):
+    def post(*_args, **_kwargs):
+        if failure == "connection":
+            raise facebook_webhook.requests.exceptions.ConnectionError("private detail")
+        return SimpleNamespace(status_code=failure)
+
+    monkeypatch.setattr(facebook_webhook.requests, "post", post)
+    monkeypatch.setattr(facebook_webhook, "send_typing_indicator", AsyncMock())
+    monkeypatch.setattr(facebook_webhook, "get_fb_user_profile", lambda _id: "User")
+    monkeypatch.setattr(
+        facebook_webhook.member_service, "find_user_by_platform", AsyncMock(return_value=None)
+    )
+    agent = AsyncMock(return_value=AgentResult(
+        text="answer", should_reply=not reaction,
+        reaction_emoji="🙏" if reaction else None,
+    ))
+    monkeypatch.setattr(facebook_webhook.agent_service, "handle", agent)
+    metrics = Mock()
+    history = Mock()
+    monkeypatch.setattr(facebook_webhook, "metrics_service", metrics)
+    monkeypatch.setattr(facebook_webhook, "chat_history_service", history)
+
+    asyncio.run(facebook_webhook.process_message_task("sender", "question", mid="mid"))
+
+    metrics.record_gateway_message.assert_called_once_with("facebook", "error")
+    history.record.assert_not_called()
+    assert agent.call_args.args[0].correlation_id == facebook_webhook.hash_identifier("mid")

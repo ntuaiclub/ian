@@ -183,6 +183,7 @@ async def process_line_message_task(
                 platform="LINE",
                 account_id=user_id,
                 member=member,
+                correlation_id=correlation_id,
             )
         )
 
@@ -293,7 +294,9 @@ async def process_line_message_task(
             user_message=user_message,
             bot_response=agent_result.text,
         )
-        metrics_service.record_gateway_message("line", "success")
+        metrics_service.record_gateway_message(
+            "line", "error" if agent_result.reason == "error" else "success"
+        )
 
     except Exception as e:
         metrics_service.record_gateway_message("line", "error")

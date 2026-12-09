@@ -232,6 +232,27 @@ def test_process_line_message_task_replies_with_chunks_despite_history_failure(
     assert "hello" not in json.dumps(entries)
 
 
+def test_line_forwards_distinct_request_ids_for_the_same_session(monkeypatch):
+    _stub_line_task(monkeypatch, AgentResult(text="answer", should_reply=True))
+    requests = []
+
+    async def handle(request):
+        requests.append(request)
+        return AgentResult(text="answer", should_reply=True)
+
+    monkeypatch.setattr(line_webhook.agent_service, "handle", handle)
+    for token in ("token-one", "token-two"):
+        asyncio.run(line_webhook.process_line_message_task(
+            token, "user-1", "question", "chat-1", "1on1"
+        ))
+
+    assert requests[0].session_id == requests[1].session_id
+    assert [request.correlation_id for request in requests] == [
+        line_webhook.hash_identifier("token-one"),
+        line_webhook.hash_identifier("token-two"),
+    ]
+
+
 def test_process_line_message_task_falls_back_to_push_message(
     monkeypatch, capsys
 ):

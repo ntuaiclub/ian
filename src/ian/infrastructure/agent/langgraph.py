@@ -20,7 +20,7 @@
 
 import asyncio
 
-from ian.application.agent import AgentRequest
+from ian.application.agent import AgentExecutionError, AgentRequest
 from ian.domain.urls import parse_no_response
 from ian.infrastructure.notifications.discord import DiscordHttpClient
 
@@ -65,7 +65,9 @@ class LangGraphAgentAdapter:
     async def generate(self, request: AgentRequest) -> str:
         agent_logging = self._configure_logging()
         runtime = _load_runtime()
-        summary = agent_logging.RequestSummary(platform=request.platform)
+        summary = agent_logging.RequestSummary(
+            platform=request.platform, request_id=request.correlation_id
+        )
         try:
             runtime.start_dispatcher(request.user_name, {"timestamp": request.timestamp})
             self._runtime_started = True
@@ -80,13 +82,18 @@ class LangGraphAgentAdapter:
                 account_id=request.account_id,
                 member=request.member,
                 summary=summary,
+                correlation_id=request.correlation_id,
             )
             summary.response_length = len(response)
             if summary.outcome == "completed" and parse_no_response(response)[0]:
                 summary.outcome = "no_response"
             return response
         except BaseException as error:
-            summary.fail(error)
+            if isinstance(error, AgentExecutionError):
+                summary.fail(error.__cause__ or error)
+                summary.response_length = len(str(error))
+            else:
+                summary.fail(error)
             if isinstance(error, asyncio.CancelledError):
                 summary.outcome = "cancelled"
             raise

@@ -18,9 +18,10 @@
 # along with Ian. If not, see <https://www.gnu.org/licenses/>.
 #
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import time
 from typing import Protocol
+from uuid import uuid4
 
 from ian.application.metrics import ApplicationMetrics, NO_OP_METRICS
 from ian.domain.members import User
@@ -38,6 +39,11 @@ class AgentRequest:
     platform: str
     account_id: str
     member: User | None = None
+    correlation_id: str = field(default_factory=lambda: uuid4().hex)
+
+
+class AgentExecutionError(Exception):
+    """Generation failed; the message is safe to show to the user."""
 
 
 @dataclass(frozen=True)
@@ -72,7 +78,10 @@ class AgentService:
         outcome = "error"
 
         try:
-            response = await self.adapter.generate(request)
+            try:
+                response = await self.adapter.generate(request)
+            except AgentExecutionError as error:
+                return AgentResult(text=str(error), should_reply=True, reason="error")
             is_no_response, reaction_emoji = parse_no_response(response)
             reason = "usage_limit" if "已達今日使用上限" in response else None
 
