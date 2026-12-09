@@ -38,7 +38,12 @@ from ian.infrastructure.agent.callbacks import (
     DiscordLogCallbackHandler,
     extract_text_from_output,
 )
-from ian.infrastructure.agent.logging import add_log, start_log_processor
+from ian.infrastructure.agent.logging import (
+    RequestSummary,
+    add_log,
+    start_log_processor,
+    unwrap_exception as _unwrap_exception,
+)
 from ian.infrastructure.agent.prompt import SYS_PROMPT
 from ian.infrastructure.agent.sessions import (
     clear_session_if_timeout,
@@ -55,13 +60,6 @@ from ian.utils.logging import (
     log_event,
     redact_user_content,
 )
-
-
-def _unwrap_exception(exc: BaseException) -> BaseException:
-    """遞迴展開 ExceptionGroup，取得實際的子例外。"""
-    if isinstance(exc, BaseExceptionGroup) and len(exc.exceptions) == 1:
-        return _unwrap_exception(exc.exceptions[0])
-    return exc
 
 
 def _validate_agent_response_urls(response: str, tool_results: list[str]) -> str:
@@ -90,6 +88,7 @@ request_queue: Queue[
         str,
         str,
         User | None,
+        RequestSummary | None,
         Future,
     ] | None
 ] = Queue()
@@ -140,6 +139,7 @@ async def run_agentic_workflow():
                 platform,
                 account_id,
                 member,
+                summary,
                 fut,
             ) = queued_request
             invocation_started_at = time.monotonic()
@@ -223,7 +223,7 @@ async def run_agentic_workflow():
                     sys_content += f"\nUser subscribe：{subscribe_info}"
 
                 # 使用 callback handler 追蹤工具呼叫
-                log_callback = DiscordLogCallbackHandler()
+                log_callback = DiscordLogCallbackHandler(summary)
 
                 MAX_URL_RETRIES = 2  # 最多嘗試次數（含首次）
                 MAX_INVOKE_RETRIES = 3  # ainvoke 失敗時最多重試次數（含首次）
@@ -234,6 +234,8 @@ async def run_agentic_workflow():
 
                 for invoke_attempt in range(MAX_INVOKE_RETRIES):
                     if invoke_attempt > 0:
+                        if summary is not None:
+                            summary.retries += 1
                         # 重建 agent 並重新取得 MCP 工具，以清除損壞的連線/對話歷史
                         root_cause = (
                             _unwrap_exception(last_invoke_error)
@@ -284,13 +286,15 @@ async def run_agentic_workflow():
                         with sessions_lock:
                             set_session_agent(session_id, new_agent, memory)
                         agent_obj = new_agent
-                        log_callback = DiscordLogCallbackHandler()
+                        log_callback = DiscordLogCallbackHandler(summary)
 
                     try:
                         for attempt in range(MAX_URL_RETRIES):
                             if attempt > 0:
+                                if summary is not None:
+                                    summary.retries += 1
                                 prev_results = log_callback.tool_results
-                                log_callback = DiscordLogCallbackHandler()
+                                log_callback = DiscordLogCallbackHandler(summary)
                                 log_callback.tool_results = (
                                     prev_results  # 保留上次 tool 回傳的 URL
                                 )
@@ -441,6 +445,8 @@ async def run_agentic_workflow():
                 )
                 # 重置 session，避免殘留的 AIMessage（帶 tool_calls 但無 ToolMessage）
                 # 導致後續請求因 INVALID_CHAT_HISTORY 持續失敗
+                if summary is not None:
+                    summary.fail(error_msg)
                 with sessions_lock:
                     reset_session_agent(session_id, user_name)
                 if not fut.done():
@@ -560,6 +566,7 @@ async def chat_with_agent(
     platform: str = "Discord",
     account_id: str = "",
     member: User | None = None,
+    summary: RequestSummary | None = None,
 ):
     """公開非同步介面：檢查安全性與用量後，將請求放入佇列。"""
     if member:
@@ -567,6 +574,8 @@ async def chat_with_agent(
 
     # Prompt injection guardrail — check before anything else
     if detect_prompt_injection(question):
+        if summary is not None:
+            summary.outcome = "rejected"
         add_log(
             "ERROR", error="Prompt injection blocked", context=f"{platform} request"
         )
@@ -586,6 +595,8 @@ async def chat_with_agent(
 
     # Check usage limit before processing
     if not check_and_update_usage(session_id):
+        if summary is not None:
+            summary.outcome = "rate_limited"
         log_event(
             "no_response",
             "agent_runtime",
@@ -626,6 +637,7 @@ async def chat_with_agent(
                     platform,
                     account_id,
                     member,
+                    summary,
                     fut,
                 )
             )

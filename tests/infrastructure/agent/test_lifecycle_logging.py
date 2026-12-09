@@ -21,6 +21,8 @@
 import asyncio
 import json
 
+import pytest
+
 from ian.infrastructure.agent import callbacks, logging, sessions, usage
 
 
@@ -78,6 +80,78 @@ def test_agent_callbacks_redact_tool_payloads_and_error_messages(monkeypatch):
         },
     ]
     assert handler.tool_results == ["private tool result"]
+
+
+def test_only_request_summary_is_queued_for_discord(monkeypatch, capsys):
+    queued = []
+    sent = []
+    monkeypatch.setattr(logging, "local_logging", False)
+    monkeypatch.setattr(logging.log_queue, "put", queued.append)
+    class FakeDiscord:
+        def send_channel_message(self, channel_id, message):
+            sent.append(message)
+            return type("Response", (), {"status_code": 200})()
+
+    monkeypatch.setattr(logging, "discord", FakeDiscord())
+
+    logging.add_log("USER_MESSAGE", message="private question")
+    logging.add_log("SESSION", action="Created")
+    logging.add_log("TOOL_CALL", tool_name="lookup", args="private arguments")
+    logging.add_log("TOOL_RESULT", tool_name="lookup", result="private result")
+    logging.add_log("ERROR", error="RuntimeError", context="Tool execution")
+    logging.add_log("AGENT_RESPONSE", response="private response")
+    logging.add_log(
+        "REQUEST_SUMMARY",
+        platform="Discord",
+        request_id="request-1",
+        outcome="completed",
+        duration_ms=1200,
+        tool_calls={"lookup": 1},
+        retries=1,
+        response_length=236,
+        error_type=None,
+    )
+
+    assert len(queued) == 1
+    logging._send_log_to_discord_sync(queued[0])
+    assert len(sent) == 1
+    message = sent[0]
+    assert "REQUEST_SUMMARY" in message
+    assert "request-1" in message
+    assert "lookup x1" in message
+    assert "236 chars" in message
+    assert "1.20s" in message
+    assert "sent" not in message
+    output = capsys.readouterr().err
+    for private in ("private question", "private arguments", "private result", "private response"):
+        assert private not in message
+        assert private not in output
+
+
+@pytest.mark.parametrize("local", [False, True])
+def test_request_summary_retains_counts_across_callbacks_without_payloads(
+    monkeypatch, local
+):
+    queued = []
+    monkeypatch.setattr(logging, "local_logging", local)
+    monkeypatch.setattr(logging.log_queue, "put", queued.append)
+    summary = logging.RequestSummary(platform="LINE")
+
+    first = callbacks.DiscordLogCallbackHandler(summary)
+    first.on_tool_start({"name": "lookup"}, "private arguments")
+    first.on_tool_end("private result", name="lookup")
+    second = callbacks.DiscordLogCallbackHandler(summary)
+    second.on_tool_start({"name": "lookup"}, "other private arguments")
+
+    summary.response_length = 236
+    summary.emit()
+
+    assert summary.tool_calls == {"lookup": 2}
+    assert len(queued) == (0 if local else 1)
+    if not local:
+        assert queued[0]["tool_calls"] == {"lookup": 2}
+        assert queued[0]["response_length"] == 236
+        assert "private" not in json.dumps(queued[0])
 
 
 def test_usage_logs_counts_without_exposing_user_id(monkeypatch, capsys):

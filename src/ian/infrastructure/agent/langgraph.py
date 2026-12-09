@@ -21,6 +21,7 @@
 import asyncio
 
 from ian.application.agent import AgentRequest
+from ian.domain.urls import parse_no_response
 from ian.infrastructure.notifications.discord import DiscordHttpClient
 
 
@@ -62,21 +63,35 @@ class LangGraphAgentAdapter:
         return agent_logging
 
     async def generate(self, request: AgentRequest) -> str:
-        self._configure_logging()
+        agent_logging = self._configure_logging()
         runtime = _load_runtime()
-        runtime.start_dispatcher(request.user_name, {"timestamp": request.timestamp})
-        self._runtime_started = True
-        return await runtime.chat_with_agent(
-            request.session_id,
-            request.user_name,
-            request.question,
-            request.user_role,
-            request.timestamp,
-            request.channel_id,
-            platform=request.platform,
-            account_id=request.account_id,
-            member=request.member,
-        )
+        summary = agent_logging.RequestSummary(platform=request.platform)
+        try:
+            runtime.start_dispatcher(request.user_name, {"timestamp": request.timestamp})
+            self._runtime_started = True
+            response = await runtime.chat_with_agent(
+                request.session_id,
+                request.user_name,
+                request.question,
+                request.user_role,
+                request.timestamp,
+                request.channel_id,
+                platform=request.platform,
+                account_id=request.account_id,
+                member=request.member,
+                summary=summary,
+            )
+            summary.response_length = len(response)
+            if summary.outcome == "completed" and parse_no_response(response)[0]:
+                summary.outcome = "no_response"
+            return response
+        except BaseException as error:
+            summary.fail(error)
+            if isinstance(error, asyncio.CancelledError):
+                summary.outcome = "cancelled"
+            raise
+        finally:
+            summary.emit()
 
     async def clear(self, session_id: str) -> None:
         sessions = _load_sessions()
