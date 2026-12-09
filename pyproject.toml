@@ -12,7 +12,7 @@ dependencies = [
     "discord",
     "line-bot-sdk",
     "typer",
-    "mcp[cli]",
+    "mcp[cli]<2", # FastMCP and the adapters still require the v1 API.
     "langchain",
     "langgraph",
     "langchain-core",
