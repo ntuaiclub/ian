@@ -119,8 +119,8 @@ jobs:
 
           activate() {
             export IAN_IMAGE="$1"
-            docker compose pull ntuai-ian-agent
-            docker compose up --detach --no-build --remove-orphans ntuai-ian-agent
+            docker compose pull ntuai-ian-agent || return 1
+            docker compose up --detach --no-build --remove-orphans ntuai-ian-agent || return 1
             wait_for_liveness
           }
 
