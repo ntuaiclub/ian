@@ -55,6 +55,7 @@ Then fill in real values as needed. Main variables:
 | `NTUAI_MCP_URL` | ntuai.dev Payload MCP endpoint |
 | `NTUAI_MCP_API_KEY` | Events, Users, and Memberships MCP API Key |
 | `NTUAI_MCP_TIMEOUT_SECONDS` | Payload MCP call timeout in seconds |
+| `MCP_SERVER_URL` | Agent connection to Ian MCP tools, default `http://localhost:5191/mcp`; not the ntuai.dev data endpoint |
 | `LINE_CHANNEL_ACCESS_TOKEN` | LINE Channel Access Token |
 | `LINE_CHANNEL_SECRET` | LINE Channel Secret |
 | `LINE_ALLOWED_GROUPS` | LINE allowlisted group IDs (comma-separated) |
@@ -79,6 +80,54 @@ uv run ian webhook
 uv run ian reminder --daemon
 uv run ian discord
 ```
+
+### Local chat and test identities
+
+Start only the Ian MCP server in one terminal:
+
+```bash
+uv run ian mcp --host 127.0.0.1 --port 5191
+```
+
+Run the interactive CLI in another terminal; no Discord, webhook, or reminder process is needed:
+
+```bash
+uv run ian chat
+uv run ian chat --identity member --timeout 120
+```
+
+Configure `GOOGLE_API_KEY`, `NTUAI_MCP_URL`, and `NTUAI_MCP_API_KEY` with Users/Memberships
+read access. FAQ requires initialized RAG on Ian MCP; event queries also need Events read access.
+Set `MCP_SERVER_URL` if Ian MCP runs on a different port; it is separate from the remote
+`NTUAI_MCP_URL` data source.
+
+The CLI looks up these synthetic test identifiers as Discord accounts without connecting to Discord:
+
+| Identity | `discord_acc_id` | Required data |
+|----------|------------------|---------------|
+| `visitor` (default) | `ian-test-visitor` | Must not belong to any User |
+| `member` | `ian-test-member` | Bound User with an active Membership and no staff role |
+| `staff` | `ian-test-staff` | Bound User with `check-in-staff` or `admin` role; Membership optional |
+
+Do not substitute someone else's account IDs. Roles, tiers, and preferences are fetched from the
+data source before each question. Failed lookups or invalid identities are reported, not silently
+downgraded to visitors.
+
+- `/identity visitor|member|staff`: switch identities and clear the old conversation.
+  Invalid identities leave the current identity unchanged.
+- `/clear`: clear memory, without resetting daily usage. Switching back also preserves usage.
+- `/exit`, Ctrl+D, or Ctrl+C: exit and clean up the Agent dispatcher.
+- `--timeout`: timeout in seconds for each identity lookup or Agent call; a timeout exits the CLI.
+
+Agent logs stay local: no Discord startup/conversation log delivery and no production chat-history
+writes. **This is not a sandbox or dry run.** MCP tools still use configured data sources and
+notification adapters. Binding, subscription, preference updates, and notifications have real side
+effects. Setting test users' `subscribe` to `null` does not prevent staff tools from notifying real
+members. Use a test environment for writes/notifications and read-only checks in production.
+
+Manual smoke test: ask a FAQ as visitor, switch to member for membership questions, switch to staff
+to check identity loading (do not invoke notifications in production), then `/clear` and `/exit`.
+This does not replace platform delivery tests.
 
 This project uses pre-commit for lightweight format, lint, and repository hygiene checks. First-time setup already installs the hooks. To run checks on all files manually:
 

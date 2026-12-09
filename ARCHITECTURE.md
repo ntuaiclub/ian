@@ -34,6 +34,7 @@
 - **Entrypoints 層**：`ian.entrypoints` 保存 reminder scheduler 與多程序 supervisor，只負責 process lifecycle 並透過 bootstrap 取得 application services。
 - **Bootstrap**：`ian.bootstrap` 是 repositories、notification adapters、Agent/RAG adapters 與 application services 的唯一組裝點；組裝本身不載入 RAG 模型、不執行網路 I/O、不啟動 thread，也不傳送通知。
 - **Gateway 層**：各平台入口。`ian.gateways.discord_bot` 處理 Discord Slash Commands；`ian.gateways.webhook_server` (Flask) 負責 Webhook route wiring，並委派給 `ian.gateways.facebook_webhook` 與 `ian.gateways.line_webhook` 處理 Facebook Messenger / LINE 平台細節。
+- **本地聊天入口**：`ian chat` 透過 `ian.gateways.local_chat` 共用 AgentService 與真實 MCP tools，由 `build_application(local_chat=True)` 組裝，CLI 負責退出時關閉 Agent。支援訪客／社員／幹部測試帳號切換；角色仍從 Payload MCP 查詢，local 不新增社員平台。Agent 日誌僅輸出本地；工具的資料寫入與通知並未隔離，使用方式與限制見 `CONTRIBUTION.md`。
 - **Host Agent Client**：`ian.application.agent.AgentService` 只依賴 `AgentPort`；`ian.infrastructure.agent.LangGraphAgentAdapter` 封裝 queue-based LangGraph runtime、Gemini、MCP tools 與 session lifecycle。
 - **MCP Tool Server**：`ian.gateways.mcp_server` 以 FastMCP 框架透過 streamable HTTP 提供 RAG 搜尋、課程查詢、幹部通知、社員綁定、訂閱管理、個性備註等工具。
 - **Payload MCP**：application 的 repository Protocol 由 `ian.infrastructure.payload_mcp` adapters 實作，透過 `ntuai.dev/api/mcp` 存取 Events、Users 與 Memberships；遠端網站是唯一來源。
@@ -102,6 +103,7 @@ ian.bootstrap 是 application ports 與 concrete adapters 的唯一組裝點。
 - `ian.infrastructure.agent` 擁有 `LangGraphAgentAdapter`、單一 dispatcher queue、session、每日用量、prompt/callback、Discord logging、Prompt Injection、URL 驗證與 retry 行為。
 - Adapter 使用 lazy import；bootstrap composition 不載入 LangChain/LangGraph heavy modules，也不啟動 dispatcher/log thread。
 - Adapter 透過本機 Streamable HTTP MCP server 呼叫 Ian tools。
+- Dispatcher 僅註冊一次結束通知；每次請求只等待自己的結果，完成或取消後移出待處理集合，dispatcher 異常結束時會通知所有待處理請求。
 
 ### MCP Tool Server (`ian.gateways.mcp_server`)
 

@@ -48,6 +48,27 @@ def test_cli_lists_service_commands():
     assert "reminder" in result.output
     assert "discord" in result.output
     assert "serve" in result.output
+    assert "chat" in result.output
+
+
+def test_chat_command_delegates_identity_and_timeout(monkeypatch):
+    calls = []
+    components = _capture_metrics_configuration(monkeypatch)
+    monkeypatch.setattr(
+        "ian.gateways.local_chat.run_local_chat",
+        lambda **kwargs: calls.append(kwargs),
+    )
+
+    result = runner.invoke(cli.app, ["chat", "--identity", "staff", "--timeout", "30"])
+
+    assert result.exit_code == 0
+    assert calls == [{"identity": cli.ChatIdentity.staff, "timeout": 30}]
+    assert components == ["chat"]
+
+
+def test_chat_command_rejects_invalid_identity_and_timeout():
+    assert runner.invoke(cli.app, ["chat", "--identity", "admin"]).exit_code == 2
+    assert runner.invoke(cli.app, ["chat", "--timeout", "0"]).exit_code == 2
 
 
 def test_configure_service_metrics_builds_component_resource_name(monkeypatch):

@@ -55,6 +55,7 @@ cp .env.example .env
 | `NTUAI_MCP_URL` | ntuai.dev Payload MCP endpoint |
 | `NTUAI_MCP_API_KEY` | Events、Users 與 Memberships MCP API Key |
 | `NTUAI_MCP_TIMEOUT_SECONDS` | Payload MCP 呼叫逾時秒數 |
+| `MCP_SERVER_URL` | Agent 連接 Ian MCP tools 的位址，預設 `http://localhost:5191/mcp`，不是 ntuai.dev 資料來源 |
 | `LINE_CHANNEL_ACCESS_TOKEN` | LINE Channel Access Token |
 | `LINE_CHANNEL_SECRET` | LINE Channel Secret |
 | `LINE_ALLOWED_GROUPS` | LINE 白名單群組 ID（逗號分隔） |
@@ -79,6 +80,51 @@ uv run ian webhook
 uv run ian reminder --daemon
 uv run ian discord
 ```
+
+### 本地聊天與測試身分
+
+不必啟動 Discord、Webhook 或 reminder。先在一個終端機啟動 Ian MCP：
+
+```bash
+uv run ian mcp --host 127.0.0.1 --port 5191
+```
+
+在另一個終端機啟動互動 CLI：
+
+```bash
+uv run ian chat
+uv run ian chat --identity member --timeout 120
+```
+
+需要 `GOOGLE_API_KEY`，以及可查詢 Users／Memberships 的 `NTUAI_MCP_URL`、
+`NTUAI_MCP_API_KEY`。FAQ 需要 MCP 的 RAG 初始化成功；活動查詢另需 Events 讀取權限。
+若 Ian MCP 使用不同 port，在 `.env` 設定 `MCP_SERVER_URL`；它與遠端資料來源
+`NTUAI_MCP_URL` 是不同設定。
+
+CLI 固定使用 Discord 平台查詢以下**專用測試識別碼**，不需要連接 Discord：
+
+| 身分 | `discord_acc_id` | 必要資料 |
+|------|------------------|----------|
+| `visitor`（預設） | `ian-test-visitor` | 不得綁定任何 User |
+| `member` | `ian-test-member` | 已綁定 User，有有效 Membership，且不是幹部 |
+| `staff` | `ian-test-staff` | 已綁定 User，role 包含 `check-in-staff` 或 `admin`；會籍非必要 |
+
+這些是合成的測試識別碼，不要替換成其他人的帳號。角色、tier 與偏好均由資料來源查詢，
+每次提問前重新載入；查詢失敗或身分不符會明確報錯，不會降級成訪客。
+
+- `/identity visitor|member|staff`：切換身分並清除舊對話；錯誤的身分不會切換。
+- `/clear`：清除當前記憶；不會重設每日使用額度，切換回原身分也不會重設。
+- `/exit`、Ctrl+D 或 Ctrl+C：結束聊天並清理 Agent dispatcher。
+- `--timeout`：單次身分查詢或 Agent 呼叫的逾時秒數；逾時會結束 CLI。
+
+Agent 日誌只輸出本地，不傳送 Discord startup／對話日誌；CLI 不寫入正式聊天紀錄。
+**這不是 sandbox 或 dry run**：MCP 工具仍使用設定的真實資料來源與通知 adapter。
+修改綁定、訂閱、偏好及發送通知都會真的執行；即使測試帳號的 `subscribe=null`，
+幹部通知仍可能發送給真實社員。請在測試環境驗證寫入／通知；正式環境僅做唯讀測試。
+
+手動 smoke test：以訪客詢問 FAQ，切換 `member` 詢問會籍相關問題，再切換 `staff`
+確認身分可載入（正式環境不要呼叫通知工具），最後使用 `/clear`、`/exit`。
+模型產生回答不代表通知已安全隔離，也不取代各平台配送測試。
 
 本專案使用 pre-commit 執行輕量的格式、lint 與 repository hygiene 檢查。首次環境設定已包含 hook 安裝；若需要手動執行所有檔案檢查：
 

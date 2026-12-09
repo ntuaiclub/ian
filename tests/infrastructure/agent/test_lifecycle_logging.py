@@ -21,7 +21,30 @@
 import asyncio
 import json
 
-from ian.infrastructure.agent import callbacks, sessions, usage
+from ian.infrastructure.agent import callbacks, logging, sessions, usage
+
+
+def test_local_agent_logging_never_starts_discord_delivery(monkeypatch, capsys):
+    monkeypatch.setattr(logging, "local_logging", False)
+    monkeypatch.setattr(logging, "log_processor_started", False)
+    calls = []
+    monkeypatch.setattr(logging.log_queue, "put", lambda entry: calls.append(entry))
+    monkeypatch.setattr(
+        logging,
+        "_discord_client",
+        lambda: (_ for _ in ()).throw(AssertionError("Discord must not be used")),
+    )
+
+    logging.configure_local_logging()
+    logging.start_log_processor()
+    logging.send_startup_notification()
+    logging.add_log("TOOL_CALL", tool_name="event_retriever", args="private arguments")
+
+    assert logging.log_processor_started is False
+    assert calls == []
+    output = capsys.readouterr().err
+    assert "event_retriever" in output
+    assert "private arguments" not in output
 
 
 def test_agent_callbacks_redact_tool_payloads_and_error_messages(monkeypatch):

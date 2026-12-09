@@ -42,6 +42,9 @@ class AgentAdapterStub:
     async def startup(self):
         self.startup_calls += 1
 
+    def close(self):
+        pass
+
 
 def request():
     return AgentRequest(

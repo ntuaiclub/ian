@@ -82,96 +82,70 @@ def build_application(
     rag_adapter: RagSearchPort | None = None,
     chat_history_writer: ChatHistoryWriter | None = None,
     metrics: ApplicationMetrics | None = None,
+    *,
+    local_chat: bool = False,
 ) -> ApplicationServices:
-    """Compose application services without performing network I/O."""
-    discord: DiscordHttpClient | None = None
-    agent_log_channel_id = 0
-    if caller is None:
-        from ian.config import (
-            NTUAI_MCP_API_KEY,
-            NTUAI_MCP_TIMEOUT_SECONDS,
-            NTUAI_MCP_URL,
-        )
+    """Compose services without network I/O; explicit adapters override defaults.
 
+    local_chat disables Agent Discord logging, not tool writes or notifications.
+    """
+    from ian import config
+
+    if metrics is None:
+        metrics = build_application_metrics()
+    if caller is None:
         caller = StreamableHttpMcpToolCaller(
-            NTUAI_MCP_URL,
-            NTUAI_MCP_API_KEY,
-            NTUAI_MCP_TIMEOUT_SECONDS,
+            config.NTUAI_MCP_URL,
+            config.NTUAI_MCP_API_KEY,
+            config.NTUAI_MCP_TIMEOUT_SECONDS,
         )
+    if rag_adapter is None:
+        rag_adapter = HybridRagAdapter()
+    if chat_history_writer is None:
+        chat_history_writer = JsonlChatHistoryWriter(config.CHAT_HISTORY_FILE)
+    if agent_adapter is None and local_chat:
+        agent_adapter = LangGraphAgentAdapter(None, 0)
 
     if (
         notification_sender is None
         or operational_notifier is None
         or agent_adapter is None
     ):
-        from ian.config import (
-            DISCORD_BOT_TOKEN,
-            DISCORD_LOG_CHANNEL_ID,
-            DISCORD_LOG_CHANNEL_ID_INT,
-            LINE_CHANNEL_ACCESS_TOKEN,
-            PAGE_ACCESS_TOKEN,
-        )
-
-        discord = DiscordHttpClient(DISCORD_BOT_TOKEN)
-        agent_log_channel_id = DISCORD_LOG_CHANNEL_ID_INT
+        discord = DiscordHttpClient(config.DISCORD_BOT_TOKEN)
         if notification_sender is None:
             notification_sender = PlatformNotificationSender(
                 discord,
-                page_access_token=PAGE_ACCESS_TOKEN,
-                line_channel_access_token=LINE_CHANNEL_ACCESS_TOKEN,
+                page_access_token=config.PAGE_ACCESS_TOKEN,
+                line_channel_access_token=config.LINE_CHANNEL_ACCESS_TOKEN,
             )
         if operational_notifier is None:
             operational_notifier = DiscordOperationalNotifier(
                 discord,
-                bot_token=DISCORD_BOT_TOKEN,
-                log_channel_id=DISCORD_LOG_CHANNEL_ID,
+                bot_token=config.DISCORD_BOT_TOKEN,
+                log_channel_id=config.DISCORD_LOG_CHANNEL_ID,
             )
-
-    if metrics is None:
-        metrics = build_application_metrics()
-    if agent_adapter is None:
-        assert discord is not None
-        agent_adapter = LangGraphAgentAdapter(discord, agent_log_channel_id)
-    if rag_adapter is None:
-        rag_adapter = HybridRagAdapter()
+        if agent_adapter is None:
+            agent_adapter = LangGraphAgentAdapter(discord, config.DISCORD_LOG_CHANNEL_ID_INT)
 
     members = MemberService(PayloadMcpMemberRepository(caller), metrics)
     events = EventService(PayloadMcpEventRepository(caller))
-    agent = AgentService(agent_adapter, metrics)
     rag = RagService(rag_adapter, metrics)
-    health = HealthService(
-        (
-            PayloadMcpReadinessProbe(caller, metrics=metrics),
-            RagReadinessProbe(rag, metrics),
-            PlatformReadinessProbe(build_platform_configuration(), metrics),
-        )
-    )
-    reminder = DailyReminderService(
-        events,
-        members,
-        notification_sender,
-        metrics,
-    )
-    member_notifications = MemberNotificationService(
-        events,
-        members,
-        notification_sender,
-    )
-
-    if chat_history_writer is None:
-        from ian.config import CHAT_HISTORY_FILE
-
-        chat_history_writer = JsonlChatHistoryWriter(CHAT_HISTORY_FILE)
 
     return ApplicationServices(
-        agent=agent,
+        agent=AgentService(agent_adapter, metrics),
         chat_history=ChatHistoryService(chat_history_writer),
         events=events,
-        health=health,
+        health=HealthService(
+            (
+                PayloadMcpReadinessProbe(caller, metrics=metrics),
+                RagReadinessProbe(rag, metrics),
+                PlatformReadinessProbe(build_platform_configuration(), metrics),
+            )
+        ),
         members=members,
         metrics=metrics,
-        reminders=reminder,
-        member_notifications=member_notifications,
+        reminders=DailyReminderService(events, members, notification_sender, metrics),
+        member_notifications=MemberNotificationService(events, members, notification_sender),
         operational_notifications=operational_notifier,
         rag=rag,
     )
