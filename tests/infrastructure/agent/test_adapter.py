@@ -26,7 +26,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from ian.application.agent import AgentRequest
+from ian.application.agent import AgentRequest, AgentService
 from ian.infrastructure.agent import langgraph, logging, runtime, sessions
 
 
@@ -97,10 +97,12 @@ async def test_langgraph_adapter_maps_request_to_runtime(monkeypatch):
         "account_id": "account-1",
         "member": None,
         "summary": calls[2][2]["summary"],
+        "correlation_id": request.correlation_id,
     }
     assert len(queued) == 1
     assert queued[0]["outcome"] == "completed"
     assert queued[0]["response_length"] == len("agent response")
+    assert queued[0]["request_id"] == request.correlation_id
 
 
 @pytest.mark.asyncio
@@ -164,13 +166,19 @@ async def test_agent_request_queues_one_summary_including_all_tool_retries(
         return []
 
     monkeypatch.setattr(
-        runtime, "MultiServerMCPClient", lambda _config: SimpleNamespace(get_tools=get_tools)
+        runtime, "MultiServerMCPClient",
+        lambda _config, **_kwargs: SimpleNamespace(get_tools=get_tools)
     )
     attempts = {}
+    correlations = []
 
     async def invoke(_input, config):
         session_id = config["configurable"]["thread_id"]
         attempts[session_id] = attempts.get(session_id, 0) + 1
+        correlations.append((
+            config["metadata"]["correlation_id"],
+            runtime.request_correlation_id.get(),
+        ))
         callback = config["callbacks"][0]
         await asyncio.to_thread(
             callback.on_tool_start, {"name": "event_retriever"}, "private arguments"
@@ -185,11 +193,13 @@ async def test_agent_request_queues_one_summary_including_all_tool_retries(
     )
     adapter = langgraph.LangGraphAgentAdapter(None, 0)
     monkeypatch.setattr(adapter, "_configure_logging", lambda: logging)
+    metrics = Mock()
+    service = AgentService(adapter, metrics)
     worker = asyncio.create_task(runtime.run_agentic_workflow())
     try:
         responses = await asyncio.wait_for(
             asyncio.gather(*(
-                adapter.generate(AgentRequest(
+                service.handle(AgentRequest(
                     session_id=platform,
                     user_name="private user",
                     question="private question",
@@ -209,9 +219,16 @@ async def test_agent_request_queues_one_summary_including_all_tool_retries(
 
     for response in responses:
         if fail:
-            assert "Error occurred" in response
+            assert "Error occurred" in response.text
+            assert response.should_reply
+            assert response.reason == "error"
         else:
-            assert response == "answer" * 40
+            assert response.text == "answer" * 40
+    assert all(config_id == context_id for config_id, context_id in correlations)
+    assert runtime.request_correlation_id.get() is None
+    assert [call.args[0] for call in metrics.record_agent_call.call_args_list] == [
+        "error" if fail else "success"
+    ] * 3
     assert len(queued) == 3
     assert len({entry["request_id"] for entry in queued}) == 3
     for entry, platform in zip(queued, ("Discord", "FB", "LINE")):
@@ -220,7 +237,7 @@ async def test_agent_request_queues_one_summary_including_all_tool_retries(
         assert entry["error_type"] == ("RuntimeError" if fail else None)
         assert entry["tool_calls"] == {"event_retriever": 3 if fail else 2}
         assert entry["retries"] == (2 if fail else 1)
-        assert entry["response_length"] == len(responses[0])
+        assert entry["response_length"] == len(responses[0].text)
         assert entry["duration_ms"] >= 0
         assert "private" not in str(entry)
 

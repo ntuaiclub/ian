@@ -21,6 +21,7 @@
 import asyncio
 import threading
 import time
+from uuid import uuid4
 
 import requests
 
@@ -130,7 +131,7 @@ def get_fb_user_profile(sender_id):
         return None
 
 
-def send_message(recipient_id, text, correlation_id=None):
+def send_message(recipient_id, text, correlation_id=None) -> bool:
     url = (
         f"https://graph.facebook.com/v18.0/me/messages?access_token={PAGE_ACCESS_TOKEN}"
     )
@@ -150,6 +151,7 @@ def send_message(recipient_id, text, correlation_id=None):
                 operation="send_message",
                 http_status=response.status_code,
             )
+            return False
         else:
             log_event(
                 "reply_sent",
@@ -159,6 +161,7 @@ def send_message(recipient_id, text, correlation_id=None):
                 correlation_id=correlation_id,
                 recipient_id=recipient_id,
             )
+            return True
     except requests.exceptions.RequestException as e:
         log_event(
             "external_send_failure",
@@ -171,9 +174,10 @@ def send_message(recipient_id, text, correlation_id=None):
             operation="send_message",
             error=e,
         )
+        return False
 
 
-def send_reaction(recipient_id, mid, emoji, correlation_id=None):
+def send_reaction(recipient_id, mid, emoji, correlation_id=None) -> bool:
     """Send a reaction emoji to a specific message via FB Graph API."""
     url = (
         f"https://graph.facebook.com/v18.0/me/messages?access_token={PAGE_ACCESS_TOKEN}"
@@ -202,6 +206,7 @@ def send_reaction(recipient_id, mid, emoji, correlation_id=None):
                 operation="send_reaction",
                 http_status=response.status_code,
             )
+            return False
         else:
             log_event(
                 "reply_sent",
@@ -213,6 +218,7 @@ def send_reaction(recipient_id, mid, emoji, correlation_id=None):
                 message_id=mid,
                 reply_type="reaction",
             )
+            return True
     except requests.exceptions.RequestException as e:
         log_event(
             "external_send_failure",
@@ -226,10 +232,11 @@ def send_reaction(recipient_id, mid, emoji, correlation_id=None):
             operation="send_reaction",
             error=e,
         )
+        return False
 
 
 async def process_message_task(sender_id, user_message, mid=None):
-    correlation_id = hash_identifier(mid or sender_id)
+    correlation_id = hash_identifier(mid) if mid else uuid4().hex
     started_at = time.monotonic()
     try:
         await send_typing_indicator(sender_id, "typing_on", correlation_id)
@@ -262,13 +269,13 @@ async def process_message_task(sender_id, user_message, mid=None):
                 platform="FB",
                 account_id=account_id,
                 member=member,
+                correlation_id=correlation_id,
             )
         )
 
         await send_typing_indicator(sender_id, "typing_off", correlation_id)
 
         if not agent_result.should_reply:
-            metrics_service.record_gateway_message("facebook", "no_response")
             log_event(
                 "no_response",
                 "facebook_webhook",
@@ -280,21 +287,28 @@ async def process_message_task(sender_id, user_message, mid=None):
                 reason="agent_decision",
             )
             if agent_result.reaction_emoji and mid:
-                await asyncio.to_thread(
+                delivered = await asyncio.to_thread(
                     send_reaction,
                     sender_id,
                     mid,
                     agent_result.reaction_emoji,
                     correlation_id,
                 )
+                if not delivered:
+                    metrics_service.record_gateway_message("facebook", "error")
+                    return
+            metrics_service.record_gateway_message("facebook", "no_response")
             return
 
-        await asyncio.to_thread(
+        delivered = await asyncio.to_thread(
             send_message,
             sender_id,
             agent_result.text,
             correlation_id,
         )
+        if not delivered:
+            metrics_service.record_gateway_message("facebook", "error")
+            return
         await asyncio.to_thread(
             chat_history_service.record,
             platform=Platform.FB,
@@ -303,7 +317,9 @@ async def process_message_task(sender_id, user_message, mid=None):
             user_message=user_message,
             bot_response=agent_result.text,
         )
-        metrics_service.record_gateway_message("facebook", "success")
+        metrics_service.record_gateway_message(
+            "facebook", "error" if agent_result.reason == "error" else "success"
+        )
 
     except Exception as e:
         metrics_service.record_gateway_message("facebook", "error")

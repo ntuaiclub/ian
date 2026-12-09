@@ -19,11 +19,13 @@
 #
 
 from datetime import datetime, timedelta, timezone
-from unittest.mock import Mock
+import json
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from ian.application.members import MemberService
+from ian.application.metrics import ApplicationMetrics
 from ian.domain.members import MemberDataError, Membership, Platform, User
 
 
@@ -103,6 +105,28 @@ async def test_get_member_role_uses_effective_tier():
 
     assert await service.get_member_role("Discord", "discord-10", NOW) == "專案實作"
     assert await service.get_member_role("Discord", "missing", NOW) == "非社員"
+
+
+@pytest.mark.asyncio
+async def test_member_tier_lookup_failure_is_fail_closed_and_observable(capsys):
+    repository = Mock(
+        find_user_by_platform=AsyncMock(side_effect=ConnectionError("private detail"))
+    )
+    sink = Mock()
+    service = MemberService(repository, ApplicationMetrics(sink))
+
+    tier = await service.get_member_tier("LINE", "private account", NOW)
+
+    assert int(tier) == 0
+    sink.increment.assert_called_once_with(
+        "ian.member.operations",
+        attributes={"operation": "lookup", "outcome": "degraded"},
+    )
+    entry = json.loads(capsys.readouterr().err)
+    assert entry["event"] == "member_lookup_failed"
+    assert entry["status"] == "degraded"
+    assert entry["error_type"] == "ConnectionError"
+    assert "private" not in json.dumps(entry)
 
 
 @pytest.mark.asyncio

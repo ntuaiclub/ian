@@ -26,6 +26,7 @@ from typing import Literal, ParamSpec, TypeVar
 import warnings
 
 from mcp.server.fastmcp import FastMCP
+from mcp.server.lowlevel.server import request_ctx
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
@@ -41,7 +42,7 @@ from ian.config import (
 )
 from ian.bootstrap import get_application
 from ian.domain.time import TZ_TPE
-from ian.utils.logging import log_event
+from ian.utils.logging import log_event, request_correlation_id
 
 warnings.filterwarnings("ignore", message="pkg_resources is deprecated")
 
@@ -77,6 +78,13 @@ def _instrument_mcp_tool(
         ) -> _ToolResult:
             started_at = time.monotonic()
             token = _mcp_tool_outcome.set("success")
+            context = request_ctx.get(None)
+            http_request = context.request if context is not None else None
+            correlation_token = request_correlation_id.set(
+                http_request.headers.get("X-Correlation-ID")
+                if http_request is not None
+                else None
+            )
             try:
                 return await function(*args, **kwargs)
             except Exception:
@@ -88,7 +96,14 @@ def _instrument_mcp_tool(
                     _mcp_tool_outcome.get(),
                     time.monotonic() - started_at,
                 )
+                log_event(
+                    "tool_completed",
+                    "mcp_server",
+                    operation=name,
+                    status=_mcp_tool_outcome.get(),
+                )
                 _mcp_tool_outcome.reset(token)
+                request_correlation_id.reset(correlation_token)
 
         return wrapper
 

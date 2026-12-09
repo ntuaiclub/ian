@@ -28,6 +28,7 @@ PLATFORMS = frozenset({"discord", "facebook", "line", "mcp", "webhook"})
 OUTCOMES = frozenset(
     {
         "error",
+        "degraded",
         "failure",
         "ignored",
         "no_response",
@@ -49,7 +50,7 @@ MCP_TOOLS = frozenset(
         "update_subscribe",
     }
 )
-MEMBER_OPERATIONS = frozenset({"load"})
+MEMBER_OPERATIONS = frozenset({"load", "lookup"})
 DEPENDENCIES = frozenset({"discord", "facebook", "line", "payload_mcp", "rag"})
 
 

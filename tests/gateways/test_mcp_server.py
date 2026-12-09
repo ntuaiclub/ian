@@ -24,6 +24,8 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+from langchain_mcp_adapters.interceptors import MCPToolCallRequest
+from mcp.types import CallToolResult
 
 from ian.application.member_notifications import (
     EventNotFoundError,
@@ -34,6 +36,8 @@ from ian.application.notifications import DeliveryReport
 from ian.application.rag import RagSearchResult
 from ian.domain.events import Event
 from ian.gateways import mcp_server
+from ian.infrastructure.agent import runtime
+from ian.utils.logging import request_correlation_id
 
 
 def _run(coro):
@@ -121,6 +125,80 @@ def test_mcp_asgi_app_serves_health_routes(monkeypatch):
     assert health_response.json() == {"status": "ok"}
     assert readiness_response.status_code == 503
     assert readiness_response.json()["status"] == "not_ready"
+
+
+def test_mcp_http_calls_preserve_request_correlation_and_isolate_context(
+    monkeypatch, capsys
+):
+    observed = []
+
+    async def get_tier(*_args):
+        observed.append(request_correlation_id.get())
+        await asyncio.sleep(0)
+        return 0
+
+    async def search(*_args):
+        return []
+
+    monkeypatch.setattr(mcp_server.member_service, "get_member_tier", get_tier)
+    monkeypatch.setattr(mcp_server.event_service, "search_events", search)
+    app = mcp_server.mcp.streamable_http_app()
+
+    async def run():
+        async with app.router.lifespan_context(app):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://test"
+            ) as client:
+                async def call(correlation_id):
+                    token = request_correlation_id.set(correlation_id)
+                    try:
+                        async def send(request):
+                            assert request.headers["X-Existing"] == "preserved"
+                            response = await client.post(
+                                "/mcp",
+                                headers={
+                                    **(request.headers or {}),
+                                    "Accept": "application/json, text/event-stream",
+                                },
+                                json={
+                                    "jsonrpc": "2.0",
+                                    "id": correlation_id,
+                                    "method": "tools/call",
+                                    "params": {
+                                        "name": request.name,
+                                        "arguments": request.args,
+                                    },
+                                },
+                            )
+                            assert response.status_code == 200
+                            assert "未找到可查看的活動資訊。" in response.text
+                            return CallToolResult(content=[])
+
+                        await runtime._correlate_mcp_tool(
+                            MCPToolCallRequest(
+                                name="event_retriever", args={}, server_name="Retriever",
+                                headers={"X-Existing": "preserved"},
+                            ),
+                            send,
+                        )
+                        assert request_correlation_id.get() == correlation_id
+                    finally:
+                        request_correlation_id.reset(token)
+
+                await asyncio.gather(call("request-one"), call("request-two"))
+        assert request_correlation_id.get() is None
+
+    _run(run())
+
+    assert sorted(observed) == ["request-one", "request-two"]
+    entries = [
+        json.loads(line) for line in capsys.readouterr().err.splitlines()
+        if line.startswith("{")
+    ]
+    completed = [entry for entry in entries if entry["event"] == "tool_completed"]
+    assert {entry["correlation_id"] for entry in completed} == {
+        "request-one", "request-two"
+    }
 
 
 def test_qa_retriever_reports_uninitialized_rag(monkeypatch):
@@ -224,6 +302,7 @@ def test_member_tool_wrappers_return_messages_and_handle_exceptions(
     monkeypatch.setattr(mcp_server.member_service, dependency_name, success)
     assert _run(tool(*args)) == "service message"
     assert metric_records.pop() == (tool_name, "success")
+    events.clear()
 
     async def fail(*_args):
         raise RuntimeError("service unavailable")
@@ -231,7 +310,7 @@ def test_member_tool_wrappers_return_messages_and_handle_exceptions(
     monkeypatch.setattr(mcp_server.member_service, dependency_name, fail)
     assert _run(tool(*args)) == f"{error_prefix}：service unavailable"
     assert metric_records.pop() == (tool_name, "failure")
-    assert events == [
+    assert events[:-1] == [
         {
             "event": "operation_failed",
             "component": "mcp_server",
@@ -244,6 +323,8 @@ def test_member_tool_wrappers_return_messages_and_handle_exceptions(
         }
     ]
     assert isinstance(events[0]["error"], RuntimeError)
+    assert events[-1]["event"] == "tool_completed"
+    assert events[-1]["status"] == "failure"
 
 
 def test_notify_members_rejects_non_staff_before_loading_data(monkeypatch):

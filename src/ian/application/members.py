@@ -32,6 +32,7 @@ from ian.domain.members import (
     normalize_subscribe,
 )
 from ian.application.metrics import ApplicationMetrics, NO_OP_METRICS
+from ian.utils.logging import log_event
 
 
 class MemberRepository(Protocol):
@@ -115,7 +116,18 @@ class MemberService:
         try:
             user = await self.find_user_by_platform(platform, account_id)
             return user.effective_tier(now) if user else MemberTier.NON_MEMBER
-        except Exception:
+        except Exception as error:
+            self.metrics.record_member_operation("lookup", "degraded")
+            log_event(
+                "member_lookup_failed",
+                "member_service",
+                level="warning",
+                platform=str(platform),
+                status="degraded",
+                account_id=account_id,
+                operation="get_member_tier",
+                error=error,
+            )
             return MemberTier.NON_MEMBER
 
     async def is_staff(

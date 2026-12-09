@@ -75,6 +75,11 @@ MCP port 不映射至 host，避免暴露可寫入資料的 tools。
 - **日誌**：每次 Agent 請求僅向 Discord log channel 發送一則摘要，
   不含問題、回覆原文或工具參數／結果；逐步事件留在本地。
   Agent 完成不代表平台配送成功，需另查 gateway 日誌。
+  Gateway 的 request correlation ID 透過 `AgentRequest`、runtime queue 與
+  MCP `X-Correlation-ID` header 接續；同一 session 的不同請求使用不同 ID。
+  Agent 重試耗盡以明確例外傳遞，保留友善回覆但計為 error；
+  Facebook 依實際配送結果計數，失敗不寫入已送出的聊天紀錄。
+  社員 tier 查詢故障仍以非社員權限處理，另發出 degraded 日誌與 member metric。
 - **Metrics**：由 application-owned facade 定義，透過 OpenTelemetry 輸出；
   使用固定低基數 dimensions，不含個資、訊息或憑證。
   預設不啟用 exporter，可選 OTLP 與 Compose observability stack。

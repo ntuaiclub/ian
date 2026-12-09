@@ -26,6 +26,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Mapping
+from contextvars import ContextVar
 from datetime import datetime
 from typing import Any, TextIO
 
@@ -35,6 +36,9 @@ from ian.domain.time import TZ_TPE
 LOG_LEVELS = frozenset({"debug", "info", "warning", "error", "critical"})
 REDACTED = "[REDACTED]"
 Identifier = str | int | None
+request_correlation_id: ContextVar[str | None] = ContextVar(
+    "request_correlation_id", default=None
+)
 
 _IDENTIFIER_FIELDS = frozenset(
     {
@@ -257,4 +261,5 @@ _application_logger = StructuredLogger()
 
 def log_event(event: str, component: str, **kwargs: Any) -> dict[str, Any]:
     """Emit an application event through the shared structured logger."""
+    kwargs.setdefault("correlation_id", request_correlation_id.get())
     return _application_logger.emit(event, component, **kwargs)

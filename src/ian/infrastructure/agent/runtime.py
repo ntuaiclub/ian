@@ -22,15 +22,22 @@ import asyncio
 import threading
 import time
 from concurrent.futures import Future, InvalidStateError
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta, timezone
 from queue import Empty, Queue
+from uuid import uuid4
 
 from langchain.agents import create_agent
+from langchain_core.messages import ToolMessage
 from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain_mcp_adapters.client import MultiServerMCPClient
+from langchain_mcp_adapters.interceptors import MCPToolCallRequest
 from langgraph.checkpoint.memory import MemorySaver
+from langgraph.types import Command
+from mcp.types import CallToolResult
 
 from ian.config import GOOGLE_API_KEY, MCP_SERVER_URL
+from ian.application.agent import AgentExecutionError
 from ian.domain.injection import INJECTION_REJECTION_MSG, detect_prompt_injection
 from ian.domain.members import User
 from ian.domain.urls import URL_PLACEHOLDER, validate_urls_in_response
@@ -59,6 +66,7 @@ from ian.utils.logging import (
     hash_identifier,
     log_event,
     redact_user_content,
+    request_correlation_id,
 )
 
 
@@ -89,9 +97,25 @@ request_queue: Queue[
         str,
         User | None,
         RequestSummary | None,
+        str,
         Future,
     ] | None
 ] = Queue()
+
+
+async def _correlate_mcp_tool(
+    request: MCPToolCallRequest,
+    handler: Callable[
+        [MCPToolCallRequest], Awaitable[CallToolResult | ToolMessage | Command]
+    ],
+) -> CallToolResult | ToolMessage | Command:
+    correlation_id = request_correlation_id.get()
+    if correlation_id:
+        request = request.override(
+            headers={**(request.headers or {}), "X-Correlation-ID": correlation_id}
+        )
+    return await handler(request)
+
 
 mcp_config = {
     "Retriever": {
@@ -103,7 +127,9 @@ mcp_config = {
 
 async def run_agentic_workflow():
     """Main event loop: dequeue requests and invoke the LangGraph agent."""
-    client = MultiServerMCPClient(mcp_config)
+    client = MultiServerMCPClient(
+        mcp_config, tool_interceptors=[_correlate_mcp_tool]
+    )
     google_api_key = GOOGLE_API_KEY
     if not google_api_key:
         log_event(
@@ -140,10 +166,11 @@ async def run_agentic_workflow():
                 account_id,
                 member,
                 summary,
+                correlation_id,
                 fut,
             ) = queued_request
             invocation_started_at = time.monotonic()
-            correlation_id = hash_identifier(session_id)
+            correlation_token = request_correlation_id.set(correlation_id)
 
             # Log 使用者訊息
             add_log(
@@ -274,7 +301,9 @@ async def run_agentic_workflow():
                                 operation="refresh_mcp_tools",
                                 error=mcp_err,
                             )
-                            client = MultiServerMCPClient(mcp_config)
+                            client = MultiServerMCPClient(
+                                mcp_config, tool_interceptors=[_correlate_mcp_tool]
+                            )
                             tools = await client.get_tools()
                         memory = MemorySaver()
                         new_agent = create_agent(
@@ -333,6 +362,7 @@ async def run_agentic_workflow():
                                 config={
                                     "configurable": {"thread_id": session_id},
                                     "callbacks": [log_callback],
+                                    "metadata": {"correlation_id": correlation_id},
                                 },
                             )
                             messages = agent_msg.get("messages", "⚠️ 回覆解析失敗")
@@ -450,9 +480,13 @@ async def run_agentic_workflow():
                 with sessions_lock:
                     reset_session_agent(session_id, user_name)
                 if not fut.done():
-                    fut.set_result(
+                    failure = AgentExecutionError(
                         "⚠️ 發生錯誤，請稍後再試。\nError occurred, please try again later."
                     )
+                    failure.__cause__ = error_msg
+                    fut.set_exception(failure)
+            finally:
+                request_correlation_id.reset(correlation_token)
     finally:
         if hasattr(client, "aclose"):
             await client.aclose()
@@ -567,8 +601,10 @@ async def chat_with_agent(
     account_id: str = "",
     member: User | None = None,
     summary: RequestSummary | None = None,
+    correlation_id: str | None = None,
 ):
     """公開非同步介面：檢查安全性與用量後，將請求放入佇列。"""
+    correlation_id = correlation_id or uuid4().hex
     if member:
         user_name = member.name
 
@@ -585,7 +621,7 @@ async def chat_with_agent(
             level="warning",
             platform=platform,
             status="blocked",
-            correlation_id=hash_identifier(session_id),
+            correlation_id=correlation_id,
             session_id=session_id,
             account_id=account_id,
             reason="prompt_injection",
@@ -602,7 +638,7 @@ async def chat_with_agent(
             "agent_runtime",
             platform=platform,
             status="rate_limited",
-            correlation_id=hash_identifier(session_id),
+            correlation_id=correlation_id,
             session_id=session_id,
             account_id=account_id,
             reason="usage_limit",
@@ -615,7 +651,7 @@ async def chat_with_agent(
         "agent_runtime",
         platform=platform,
         status="queued",
-        correlation_id=hash_identifier(session_id),
+        correlation_id=correlation_id,
         session_id=session_id,
         account_id=account_id,
         message_length=len(question),
@@ -638,6 +674,7 @@ async def chat_with_agent(
                     account_id,
                     member,
                     summary,
+                    correlation_id,
                     fut,
                 )
             )
