@@ -97,17 +97,18 @@ def test_only_request_summary_is_queued_for_discord(monkeypatch, capsys):
     logging.add_log("TOOL_RESULT", tool_name="lookup", result="private result")
     logging.add_log("ERROR", error="RuntimeError", context="Tool execution")
     logging.add_log("AGENT_RESPONSE", response="private response")
-    logging.add_log(
-        "REQUEST_SUMMARY",
+    summary = logging.RequestSummary(
         platform="Discord",
-        request_id="request-1",
+        correlation_id="request-1",
         outcome="completed",
-        duration_ms=1200,
-        tool_calls={"lookup": 1},
         retries=1,
         response_length=236,
         error_type=None,
+        started_at=10,
     )
+    summary.record_tool("lookup")
+    monkeypatch.setattr(logging.time, "monotonic", lambda: 11.2)
+    summary.emit()
 
     assert len(queued) == 1
     logging._send_log_to_discord_sync(queued[0])
@@ -121,6 +122,11 @@ def test_only_request_summary_is_queued_for_discord(monkeypatch, capsys):
     assert "1.20s" in message
     assert "sent" not in message
     output = capsys.readouterr().err
+    entries = [json.loads(line) for line in output.splitlines()]
+    assert entries[-1] == queued[0]
+    assert entries[-1]["event"] == "request_summary"
+    assert entries[-1]["correlation_id"] == "request-1"
+    assert "request_id" not in entries[-1]
     for private in ("private question", "private arguments", "private result", "private response"):
         assert private not in message
         assert private not in output
@@ -128,7 +134,7 @@ def test_only_request_summary_is_queued_for_discord(monkeypatch, capsys):
 
 @pytest.mark.parametrize("local", [False, True])
 def test_request_summary_retains_counts_across_callbacks_without_payloads(
-    monkeypatch, local
+    monkeypatch, local, capsys
 ):
     queued = []
     monkeypatch.setattr(logging, "local_logging", local)
@@ -145,11 +151,41 @@ def test_request_summary_retains_counts_across_callbacks_without_payloads(
     summary.emit()
 
     assert summary.tool_calls == {"lookup": 2}
+    entries = [
+        json.loads(line) for line in capsys.readouterr().err.splitlines()
+    ]
+    assert entries[-1]["event"] == "request_summary"
+    assert entries[-1]["correlation_id"] == summary.correlation_id
     assert len(queued) == (0 if local else 1)
     if not local:
         assert queued[0]["tool_calls"] == {"lookup": 2}
         assert queued[0]["response_length"] == 236
         assert "private" not in json.dumps(queued[0])
+
+
+@pytest.mark.parametrize("failure", ["http", "exception"])
+def test_summary_delivery_failure_preserves_correlation(monkeypatch, capsys, failure):
+    queued = []
+    discord = Mock()
+    if failure == "http":
+        discord.send_channel_message.return_value.status_code = 503
+    else:
+        discord.send_channel_message.side_effect = RuntimeError("private error detail")
+    monkeypatch.setattr(logging, "local_logging", False)
+    monkeypatch.setattr(logging.log_queue, "put", queued.append)
+    monkeypatch.setattr(logging, "discord", discord)
+
+    logging.RequestSummary(platform="LINE", correlation_id="request-1").emit()
+    logging._send_log_to_discord_sync(queued[0])
+
+    entries = [json.loads(line) for line in capsys.readouterr().err.splitlines()]
+    assert [entry["event"] for entry in entries] == [
+        "request_summary", "external_send_failure",
+    ]
+    assert all(entry["correlation_id"] == "request-1" for entry in entries)
+    assert entries[0]["status"] == "completed"
+    assert entries[1]["operation"] == "send_agent_log"
+    assert "private" not in json.dumps(entries)
 
 
 def test_usage_logs_counts_without_exposing_user_id(monkeypatch, capsys):

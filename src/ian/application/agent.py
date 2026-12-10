@@ -25,6 +25,7 @@ from uuid import uuid4
 
 from ian.application.metrics import ApplicationMetrics, NO_OP_METRICS
 from ian.domain.members import User
+from ian.domain.injection import INJECTION_REJECTION_MSG
 from ian.domain.urls import parse_no_response
 
 
@@ -40,6 +41,7 @@ class AgentRequest:
     account_id: str
     member: User | None = None
     correlation_id: str = field(default_factory=lambda: uuid4().hex)
+    source_platform: str | None = None
 
 
 class AgentExecutionError(Exception):
@@ -52,6 +54,16 @@ class AgentResult:
     should_reply: bool
     reaction_emoji: str | None = None
     reason: str | None = None
+
+    @property
+    def outcome(self) -> str:
+        if self.reason == "error":
+            return "error"
+        if self.reason == "usage_limit":
+            return "rate_limited"
+        if self.reason == "rejected":
+            return "rejected"
+        return "success" if self.should_reply else "no_response"
 
 
 class AgentPort(Protocol):
@@ -83,10 +95,16 @@ class AgentService:
             except AgentExecutionError as error:
                 return AgentResult(text=str(error), should_reply=True, reason="error")
             is_no_response, reaction_emoji = parse_no_response(response)
-            reason = "usage_limit" if "已達今日使用上限" in response else None
+            reason = (
+                "rejected" if response == INJECTION_REJECTION_MSG
+                else "usage_limit" if "已達今日使用上限" in response
+                else None
+            )
 
-            if reason is not None:
+            if reason == "usage_limit":
                 outcome = "rate_limited"
+            elif reason == "rejected":
+                outcome = "rejected"
             elif is_no_response:
                 outcome = "no_response"
             else:

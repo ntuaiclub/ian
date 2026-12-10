@@ -20,7 +20,7 @@
 
 import pytest
 
-from ian.application.metrics import ApplicationMetrics
+from ian.application.metrics import ApplicationMetrics, GatewayRequest
 
 
 class RecordingSink:
@@ -30,6 +30,9 @@ class RecordingSink:
     def increment(self, name, value=1, attributes=None):
         self.records.append(("increment", name, value, attributes))
 
+    def adjust(self, name, value, attributes=None):
+        self.records.append(("adjust", name, value, attributes))
+
     def observe(self, name, value, attributes=None):
         self.records.append(("observe", name, value, attributes))
 
@@ -37,24 +40,25 @@ class RecordingSink:
         self.records.append(("set_value", name, value, attributes))
 
 
-def test_application_metrics_records_bounded_tool_metrics():
+@pytest.mark.parametrize("platform", ["discord", "line", "facebook", "local", "unknown"])
+def test_application_metrics_records_bounded_tool_metrics(platform):
     sink = RecordingSink()
     metrics = ApplicationMetrics(sink)
 
-    metrics.record_mcp_tool("event_retriever", "success", 0.25)
+    metrics.record_mcp_tool("event_retriever", "success", 0.25, platform=platform)
 
     assert sink.records == [
         (
             "increment",
             "ian.mcp.tool.calls",
             1,
-            {"tool": "event_retriever", "outcome": "success"},
+            {"tool": "event_retriever", "outcome": "success", "platform": platform},
         ),
         (
             "observe",
             "ian.mcp.tool.duration",
             0.25,
-            {"tool": "event_retriever", "outcome": "success"},
+            {"tool": "event_retriever", "outcome": "success", "platform": platform},
         ),
     ]
 
@@ -88,3 +92,38 @@ def test_application_metrics_rejects_unbounded_dimensions(method, args):
 
     with pytest.raises(ValueError, match="Unsupported metrics"):
         getattr(metrics, method)(*args)
+
+
+def test_tool_metrics_reject_unbounded_source_platforms():
+    sink = RecordingSink()
+    with pytest.raises(ValueError, match="Unsupported metrics source platform"):
+        ApplicationMetrics(sink).record_mcp_tool(
+            "event_retriever", "success", 0.1, platform="private-user-id",
+        )
+    assert sink.records == []
+
+
+def test_gateway_lifecycle_counts_once_and_balances_in_flight(monkeypatch):
+    sink = RecordingSink()
+    monkeypatch.setattr("ian.application.metrics.time.monotonic", lambda: 10)
+    request = GatewayRequest(ApplicationMetrics(sink), "line")
+    request.stage = "delivery"
+    monkeypatch.setattr("ian.application.metrics.time.monotonic", lambda: 10.25)
+    request.degraded("identity")
+    request.finish("error")
+    request.finish("error")
+
+    adjustments = [record[2] for record in sink.records if record[0] == "adjust"]
+    assert adjustments == [1, -1]
+    assert (
+        "observe", "ian.gateway.request.duration", 0.25,
+        {"platform": "line", "outcome": "error"},
+    ) in sink.records
+    issues = [record[3] for record in sink.records if record[1] == "ian.gateway.issues"]
+    assert issues == [
+        {"platform": "line", "stage": "identity", "severity": "degraded"},
+        {"platform": "line", "stage": "delivery", "severity": "error"},
+    ]
+    assert sum(
+        record[2] for record in sink.records if record[1] == "ian.gateway.messages"
+    ) == 1

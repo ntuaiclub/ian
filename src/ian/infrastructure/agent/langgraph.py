@@ -66,7 +66,7 @@ class LangGraphAgentAdapter:
         agent_logging = self._configure_logging()
         runtime = _load_runtime()
         summary = agent_logging.RequestSummary(
-            platform=request.platform, request_id=request.correlation_id
+            platform=request.platform, correlation_id=request.correlation_id
         )
         try:
             runtime.start_dispatcher(request.user_name, {"timestamp": request.timestamp})
@@ -83,6 +83,7 @@ class LangGraphAgentAdapter:
                 member=request.member,
                 summary=summary,
                 correlation_id=request.correlation_id,
+                source_platform=request.source_platform or request.platform,
             )
             summary.response_length = len(response)
             if summary.outcome == "completed" and parse_no_response(response)[0]:

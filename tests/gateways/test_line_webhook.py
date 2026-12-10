@@ -180,6 +180,11 @@ def test_process_line_message_task_skips_no_reply_results(
     monkeypatch, capsys, agent_result
 ):
     replies, history = _stub_line_task(monkeypatch, agent_result)
+    outcomes = []
+    monkeypatch.setattr(
+        line_webhook.metrics_service, "record_gateway_message",
+        lambda platform, outcome: outcomes.append((platform, outcome)),
+    )
 
     asyncio.run(
         line_webhook.process_line_message_task(
@@ -189,6 +194,7 @@ def test_process_line_message_task_skips_no_reply_results(
 
     assert replies == []
     assert history == []
+    assert outcomes == [("line", agent_result.outcome)]
     entries = [json.loads(line) for line in capsys.readouterr().err.splitlines()]
     assert [entry["event"] for entry in entries] == ["agent_invoked", "no_response"]
     assert "user-1" not in json.dumps(entries)

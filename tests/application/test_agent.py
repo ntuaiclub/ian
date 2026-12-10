@@ -23,6 +23,7 @@ from unittest.mock import Mock
 import pytest
 
 from ian.application.agent import AgentRequest, AgentService
+from ian.domain.injection import INJECTION_REJECTION_MSG
 
 
 class AgentAdapterStub:
@@ -94,6 +95,7 @@ async def test_agent_service_delegates_clear_and_startup():
         ("[NO_RESPONSE]", "no_response", False, None, None),
         ("[NO_RESPONSE:🙏]", "no_response", False, "🙏", None),
         ("😌 已達今日使用上限，明天再來。", "rate_limited", True, None, "usage_limit"),
+        (INJECTION_REJECTION_MSG, "rejected", True, None, "rejected"),
     ],
 )
 async def test_agent_service_maps_response_and_records_outcome(
@@ -109,6 +111,7 @@ async def test_agent_service_maps_response_and_records_outcome(
     assert result.should_reply is should_reply
     assert result.reaction_emoji == emoji
     assert result.reason == reason
+    assert result.outcome == outcome
     assert adapter.requests == [request()]
     metrics.record_agent_call.assert_called_once()
     recorded_outcome, duration = metrics.record_agent_call.call_args.args

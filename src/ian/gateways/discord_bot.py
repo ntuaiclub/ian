@@ -24,6 +24,7 @@ from discord.ext import commands
 from discord import app_commands
 
 from ian.application.agent import AgentRequest
+from ian.application.metrics import GatewayRequest
 from ian.bootstrap import get_application
 from ian.config import DISCORD_BOT_TOKEN
 from ian.domain.members import Platform
@@ -40,22 +41,34 @@ def _interaction_correlation_id(interaction: discord.Interaction) -> str:
     return hash_identifier(getattr(interaction, "id", None) or interaction.user.id)
 
 
-# FAQ 按鈕視圖
-class FAQView(discord.ui.View):
-    def __init__(self):
-        super().__init__(timeout=None)
-
-    async def ask_llm(self, interaction: discord.Interaction, prompt: str):
-        started_at = time.monotonic()
-        correlation_id = _interaction_correlation_id(interaction)
-        await interaction.response.defer(ephemeral=True)
-
-        user = interaction.user
-
-        member = await member_service.find_user_by_platform("Discord", str(user.id))
-        db_role = member.member_role() if member else "非社員"
-        roles = [db_role]
-
+async def _answer_question(interaction: discord.Interaction, prompt: str, *, source: str):
+    observation = GatewayRequest(metrics_service, "discord")
+    started_at = observation.started_at
+    correlation_id = _interaction_correlation_id(interaction)
+    user = interaction.user
+    try:
+        observation.stage = "delivery"
+        if source == "faq":
+            await interaction.response.defer(ephemeral=True)
+        else:
+            await interaction.response.defer()
+        observation.stage = "identity"
+        try:
+            member = await member_service.find_user_by_platform("Discord", str(user.id))
+        except Exception as error:
+            member = None
+            observation.degraded("identity")
+            log_event(
+                "member_lookup_failed",
+                "discord_bot",
+                level="warning",
+                platform="Discord",
+                status="degraded",
+                correlation_id=correlation_id,
+                user_id=str(user.id),
+                error=error,
+            )
+        roles = [member.member_role() if member else "非社員"]
         log_event(
             "request_received",
             "discord_bot",
@@ -65,75 +78,100 @@ class FAQView(discord.ui.View):
             interaction_id=getattr(interaction, "id", None),
             user_id=str(user.id),
             channel_id=str(interaction.channel_id),
-            source="faq",
+            source=source,
             message_length=len(prompt),
         )
-        try:
-            log_event(
-                "agent_invoked",
-                "discord_bot",
+        observation.stage = "agent"
+        log_event(
+            "agent_invoked",
+            "discord_bot",
+            platform="Discord",
+            status="started",
+            correlation_id=correlation_id,
+            user_id=str(user.id),
+        )
+        result = await agent_service.handle(
+            AgentRequest(
+                session_id=user.name,
+                user_name=user.display_name,
+                question=prompt,
+                user_role=roles,
+                timestamp=time.time(),
+                channel_id=str(interaction.channel_id),
                 platform="Discord",
-                status="started",
+                account_id=str(user.id),
+                member=member,
                 correlation_id=correlation_id,
-                user_id=str(user.id),
             )
-            agent_result = await agent_service.handle(
-                AgentRequest(
-                    session_id=user.name,
-                    user_name=user.display_name,
-                    question=prompt,
-                    user_role=roles,
-                    timestamp=time.time(),
-                    channel_id=str(interaction.channel_id),
-                    platform="Discord",
-                    account_id=str(user.id),
-                    member=member,
-                    correlation_id=correlation_id,
-                )
-            )
-            if not agent_result.should_reply:
-                metrics_service.record_gateway_message("discord", "no_response")
-                log_event(
-                    "no_response",
-                    "discord_bot",
-                    platform="Discord",
-                    status="success",
-                    duration_ms=elapsed_ms(started_at),
-                    correlation_id=correlation_id,
-                    user_id=str(user.id),
-                    reason="agent_decision",
-                )
-                if agent_result.reaction_emoji:
-                    await interaction.followup.send(agent_result.reaction_emoji)
-                return
-            await interaction.followup.send(agent_result.text)
-            metrics_service.record_gateway_message(
-                "discord", "error" if agent_result.reason == "error" else "success"
-            )
+        )
+        if result.should_reply and not result.text.strip():
+            raise ValueError("Agent returned an empty reply")
+        observation.stage = "delivery"
+        if not result.should_reply:
+            if result.reaction_emoji:
+                await interaction.followup.send(result.reaction_emoji)
+            observation.finish(result.outcome)
             log_event(
-                "reply_sent",
+                "no_response",
                 "discord_bot",
                 platform="Discord",
                 status="success",
                 duration_ms=elapsed_ms(started_at),
                 correlation_id=correlation_id,
                 user_id=str(user.id),
+                reason="agent_decision",
             )
-
-        except Exception as e:
-            metrics_service.record_gateway_message("discord", "error")
+            return
+        await interaction.followup.send(result.text)
+        observation.finish(
+            result.outcome,
+            failure_stage="agent" if result.reason == "error" else None,
+        )
+        if source == "slash_command":
+            chat_history_service.record(
+                platform=Platform.DISCORD,
+                sender_id=str(user.id),
+                user_name=user.display_name,
+                user_message=prompt,
+                bot_response=result.text,
+            )
+        log_event(
+            "reply_sent",
+            "discord_bot",
+            platform="Discord",
+            status="success",
+            duration_ms=elapsed_ms(started_at),
+            correlation_id=correlation_id,
+            user_id=str(user.id),
+        )
+    except Exception as error:
+        observation.finish("error")
+        log_event(
+            "request_failed",
+            "discord_bot",
+            level="error",
+            platform="Discord",
+            status="error",
+            duration_ms=elapsed_ms(started_at),
+            correlation_id=correlation_id,
+            user_id=str(user.id),
+            error=error,
+        )
+        if interaction.response.is_done():
             await interaction.followup.send("⚠️ Error.")
-            log_event(
-                "request_failed",
-                "discord_bot",
-                level="error",
-                platform="Discord",
-                status="error",
-                duration_ms=elapsed_ms(started_at),
-                correlation_id=correlation_id,
-                user_id=str(user.id),
-                error=e,
-            )
+        else:
+            await interaction.response.send_message("⚠️ Error.")
+    finally:
+        observation.finish("error")
+
+
+# FAQ 按鈕視圖
+class FAQView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    async def ask_llm(self, interaction: discord.Interaction, prompt: str):
+        await _answer_question(interaction, prompt, source="faq")
 
     @discord.ui.button(
         label="社課時間？", style=discord.ButtonStyle.secondary, custom_id="faq_time"
@@ -193,115 +231,7 @@ async def on_ready():
 @bot.tree.command(name="ask", description="Ask Avatar.")
 @app_commands.describe(prompt="歡迎詢問 NTUAI! Ask anything about NTUAI!")
 async def ask(interaction: discord.Interaction, prompt: str):
-    started_at = time.monotonic()
-    correlation_id = _interaction_correlation_id(interaction)
-    user = interaction.user
-
-    await interaction.response.defer()
-
-    try:
-        member = await member_service.find_user_by_platform("Discord", str(user.id))
-    except Exception as error:
-        member = None
-        log_event(
-            "member_lookup_failed",
-            "discord_bot",
-            level="warning",
-            platform="Discord",
-            status="degraded",
-            correlation_id=correlation_id,
-            user_id=str(user.id),
-            error=error,
-        )
-    db_role = member.member_role() if member else "非社員"
-    roles = [db_role]
-
-    log_event(
-        "request_received",
-        "discord_bot",
-        platform="Discord",
-        status="accepted",
-        correlation_id=correlation_id,
-        interaction_id=getattr(interaction, "id", None),
-        user_id=str(user.id),
-        channel_id=str(interaction.channel_id),
-        source="slash_command",
-        message_length=len(prompt),
-    )
-
-    try:
-        log_event(
-            "agent_invoked",
-            "discord_bot",
-            platform="Discord",
-            status="started",
-            correlation_id=correlation_id,
-            user_id=str(user.id),
-        )
-        agent_result = await agent_service.handle(
-            AgentRequest(
-                session_id=user.name,
-                user_name=user.display_name,
-                question=prompt,
-                user_role=roles,
-                timestamp=time.time(),
-                channel_id=str(interaction.channel_id),
-                platform="Discord",
-                account_id=str(user.id),
-                member=member,
-                correlation_id=correlation_id,
-            )
-        )
-        if not agent_result.should_reply:
-            metrics_service.record_gateway_message("discord", "no_response")
-            log_event(
-                "no_response",
-                "discord_bot",
-                platform="Discord",
-                status="success",
-                duration_ms=elapsed_ms(started_at),
-                correlation_id=correlation_id,
-                user_id=str(user.id),
-                reason="agent_decision",
-            )
-            if agent_result.reaction_emoji:
-                await interaction.followup.send(agent_result.reaction_emoji)
-            return
-        await interaction.followup.send(agent_result.text)
-        metrics_service.record_gateway_message(
-            "discord", "error" if agent_result.reason == "error" else "success"
-        )
-        chat_history_service.record(
-            platform=Platform.DISCORD,
-            sender_id=str(user.id),
-            user_name=user.display_name,
-            user_message=prompt,
-            bot_response=agent_result.text,
-        )
-        log_event(
-            "reply_sent",
-            "discord_bot",
-            platform="Discord",
-            status="success",
-            duration_ms=elapsed_ms(started_at),
-            correlation_id=correlation_id,
-            user_id=str(user.id),
-        )
-
-    except Exception as e:
-        metrics_service.record_gateway_message("discord", "error")
-        await interaction.followup.send("⚠️ Error.")
-        log_event(
-            "request_failed",
-            "discord_bot",
-            level="error",
-            platform="Discord",
-            status="error",
-            duration_ms=elapsed_ms(started_at),
-            correlation_id=correlation_id,
-            user_id=str(user.id),
-            error=e,
-        )
+    await _answer_question(interaction, prompt, source="slash_command")
 
 
 @bot.tree.command(name="faq", description="常見問題")

@@ -38,6 +38,7 @@ from mcp.types import CallToolResult
 
 from ian.config import GOOGLE_API_KEY, MCP_SERVER_URL
 from ian.application.agent import AgentExecutionError
+from ian.application.metrics import normalize_source_platform
 from ian.domain.injection import INJECTION_REJECTION_MSG, detect_prompt_injection
 from ian.domain.members import User
 from ian.domain.urls import URL_PLACEHOLDER, validate_urls_in_response
@@ -67,6 +68,7 @@ from ian.utils.logging import (
     log_event,
     redact_user_content,
     request_correlation_id,
+    request_platform,
 )
 
 
@@ -98,6 +100,7 @@ request_queue: Queue[
         User | None,
         RequestSummary | None,
         str,
+        str,
         Future,
     ] | None
 ] = Queue()
@@ -110,11 +113,15 @@ async def _correlate_mcp_tool(
     ],
 ) -> CallToolResult | ToolMessage | Command:
     correlation_id = request_correlation_id.get()
+    headers = {
+        key: value for key, value in (request.headers or {}).items()
+        if key.lower() != "x-ian-platform"
+        and (not correlation_id or key.lower() != "x-correlation-id")
+    }
+    headers["X-Ian-Platform"] = request_platform.get()
     if correlation_id:
-        request = request.override(
-            headers={**(request.headers or {}), "X-Correlation-ID": correlation_id}
-        )
-    return await handler(request)
+        headers["X-Correlation-ID"] = correlation_id
+    return await handler(request.override(headers=headers))
 
 
 mcp_config = {
@@ -167,10 +174,12 @@ async def run_agentic_workflow():
                 member,
                 summary,
                 correlation_id,
+                source_platform,
                 fut,
             ) = queued_request
             invocation_started_at = time.monotonic()
             correlation_token = request_correlation_id.set(correlation_id)
+            platform_token = request_platform.set(source_platform)
 
             # Log 使用者訊息
             add_log(
@@ -362,7 +371,10 @@ async def run_agentic_workflow():
                                 config={
                                     "configurable": {"thread_id": session_id},
                                     "callbacks": [log_callback],
-                                    "metadata": {"correlation_id": correlation_id},
+                                    "metadata": {
+                                        "correlation_id": correlation_id,
+                                        "platform": source_platform,
+                                    },
                                 },
                             )
                             messages = agent_msg.get("messages", "⚠️ 回覆解析失敗")
@@ -486,6 +498,7 @@ async def run_agentic_workflow():
                     failure.__cause__ = error_msg
                     fut.set_exception(failure)
             finally:
+                request_platform.reset(platform_token)
                 request_correlation_id.reset(correlation_token)
     finally:
         if hasattr(client, "aclose"):
@@ -602,9 +615,11 @@ async def chat_with_agent(
     member: User | None = None,
     summary: RequestSummary | None = None,
     correlation_id: str | None = None,
+    source_platform: str | None = None,
 ):
     """公開非同步介面：檢查安全性與用量後，將請求放入佇列。"""
     correlation_id = correlation_id or uuid4().hex
+    source_platform = normalize_source_platform(source_platform or platform)
     if member:
         user_name = member.name
 
@@ -675,6 +690,7 @@ async def chat_with_agent(
                     member,
                     summary,
                     correlation_id,
+                    source_platform,
                     fut,
                 )
             )

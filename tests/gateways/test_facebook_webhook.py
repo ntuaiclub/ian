@@ -87,8 +87,9 @@ def test_handle_facebook_messages_routes_new_message_to_background_task(
 ):
     processed = []
 
-    async def fake_process(sender_id, text, mid):
+    async def fake_process(sender_id, text, mid, *, observation):
         processed.append((sender_id, text, mid))
+        observation.finish("success")
 
     class ImmediateThread:
         def __init__(self, target, args):
@@ -340,3 +341,34 @@ def test_failed_delivery_never_counts_success_or_records_history(
     metrics.record_gateway_message.assert_called_once_with("facebook", "error")
     history.record.assert_not_called()
     assert agent.call_args.args[0].correlation_id == facebook_webhook.hash_identifier("mid")
+
+
+@pytest.mark.parametrize(
+    ("reason", "outcome"),
+    [("usage_limit", "rate_limited"), ("rejected", "rejected")],
+)
+def test_policy_replies_are_not_counted_as_answers(monkeypatch, reason, outcome):
+    monkeypatch.setattr(
+        facebook_webhook.requests, "post",
+        lambda *_args, **_kwargs: SimpleNamespace(status_code=200),
+    )
+    monkeypatch.setattr(facebook_webhook, "send_typing_indicator", AsyncMock())
+    monkeypatch.setattr(facebook_webhook, "get_fb_user_profile", lambda _: "User")
+    monkeypatch.setattr(
+        facebook_webhook, "member_service",
+        Mock(find_user_by_platform=AsyncMock(return_value=None)),
+    )
+    monkeypatch.setattr(
+        facebook_webhook, "agent_service",
+        Mock(handle=AsyncMock(return_value=AgentResult(
+            text="policy reply", should_reply=True, reason=reason,
+        ))),
+    )
+    monkeypatch.setattr(facebook_webhook, "chat_history_service", Mock())
+    metrics = Mock()
+    monkeypatch.setattr(facebook_webhook, "metrics_service", metrics)
+
+    asyncio.run(facebook_webhook.process_message_task("sender", "question", mid="mid"))
+
+    metrics.record_gateway_message.assert_called_once_with("facebook", outcome)
+    metrics.record_gateway_issue.assert_not_called()

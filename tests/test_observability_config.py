@@ -50,14 +50,27 @@ def test_grafana_dashboard_uses_provisioned_prometheus_and_bounded_metrics():
         for target in panel.get("targets", [])
     }
     expected_metrics = (
+        "ian_gateway_requests_total",
+        "ian_gateway_requests_in_flight",
         "ian_gateway_messages_total",
-        "ian_agent_call_duration_seconds_bucket",
+        "ian_gateway_request_duration_seconds_bucket",
+        "ian_gateway_issues_total",
         "ian_mcp_tool_calls_total",
-        "ian_dependency_checks_total",
-        "ian_rag_initialized_ratio",
     )
     for metric in expected_metrics:
         assert any(metric in expression for expression in expressions)
+    for metric in ("ian_rag_initialized_ratio", "ian_dependency_checks_total"):
+        assert not any(metric in expression for expression in expressions)
+    assert all('service_name=~"$traffic"' in expression for expression in expressions)
+    assert all('platform=~"$platform"' in expression for expression in expressions)
+    platform = next(
+        variable for variable in dashboard["templating"]["list"]
+        if variable["name"] == "platform"
+    )
+    assert platform["multi"] and platform["includeAll"]
+    assert set(platform["query"].split(",")) == {
+        "discord", "line", "facebook", "local", "unknown",
+    }
 
     serialized = json.dumps(dashboard)
     private_selectors = (

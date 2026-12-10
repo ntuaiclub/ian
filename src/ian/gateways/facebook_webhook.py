@@ -26,6 +26,7 @@ from uuid import uuid4
 import requests
 
 from ian.application.agent import AgentRequest
+from ian.application.metrics import GatewayRequest
 from ian.bootstrap import get_application
 from ian.config import PAGE_ACCESS_TOKEN
 from ian.domain.members import Platform
@@ -235,10 +236,14 @@ def send_reaction(recipient_id, mid, emoji, correlation_id=None) -> bool:
         return False
 
 
-async def process_message_task(sender_id, user_message, mid=None):
+async def process_message_task(
+    sender_id, user_message, mid=None, *, observation: GatewayRequest | None = None,
+):
+    observation = observation or GatewayRequest(metrics_service, "facebook")
     correlation_id = hash_identifier(mid) if mid else uuid4().hex
     started_at = time.monotonic()
     try:
+        observation.stage = "identity"
         await send_typing_indicator(sender_id, "typing_on", correlation_id)
         member = await member_service.find_user_by_platform("FB", sender_id)
         user_name = (
@@ -258,6 +263,7 @@ async def process_message_task(sender_id, user_message, mid=None):
             sender_id=sender_id,
             message_length=len(user_message),
         )
+        observation.stage = "agent"
         agent_result = await agent_service.handle(
             AgentRequest(
                 session_id=sender_id,
@@ -275,6 +281,9 @@ async def process_message_task(sender_id, user_message, mid=None):
 
         await send_typing_indicator(sender_id, "typing_off", correlation_id)
 
+        if agent_result.should_reply and not agent_result.text.strip():
+            raise ValueError("Agent returned an empty reply")
+        observation.stage = "delivery"
         if not agent_result.should_reply:
             log_event(
                 "no_response",
@@ -295,9 +304,9 @@ async def process_message_task(sender_id, user_message, mid=None):
                     correlation_id,
                 )
                 if not delivered:
-                    metrics_service.record_gateway_message("facebook", "error")
+                    observation.finish("error")
                     return
-            metrics_service.record_gateway_message("facebook", "no_response")
+            observation.finish(agent_result.outcome)
             return
 
         delivered = await asyncio.to_thread(
@@ -307,8 +316,12 @@ async def process_message_task(sender_id, user_message, mid=None):
             correlation_id,
         )
         if not delivered:
-            metrics_service.record_gateway_message("facebook", "error")
+            observation.finish("error")
             return
+        observation.finish(
+            agent_result.outcome,
+            failure_stage="agent" if agent_result.reason == "error" else None,
+        )
         await asyncio.to_thread(
             chat_history_service.record,
             platform=Platform.FB,
@@ -317,12 +330,9 @@ async def process_message_task(sender_id, user_message, mid=None):
             user_message=user_message,
             bot_response=agent_result.text,
         )
-        metrics_service.record_gateway_message(
-            "facebook", "error" if agent_result.reason == "error" else "success"
-        )
 
     except Exception as e:
-        metrics_service.record_gateway_message("facebook", "error")
+        observation.finish("error")
         log_event(
             "request_failed",
             "facebook_webhook",
@@ -340,6 +350,8 @@ async def process_message_task(sender_id, user_message, mid=None):
             "😰 Ian 目前有點忙碌，請稍後再試。\nIan is currently busy. Please try again later.",
             correlation_id,
         )
+    finally:
+        observation.finish("error")
 
 
 def handle_facebook_messages(data):
@@ -360,7 +372,7 @@ def handle_facebook_messages(data):
 
                 with PROCESSED_MESSAGES_LOCK:
                     if mid in PROCESSED_MESSAGES:
-                        metrics_service.record_gateway_message("facebook", "ignored")
+                        GatewayRequest(metrics_service, "facebook").finish("ignored")
                         log_event(
                             "request_ignored",
                             "facebook_webhook",
@@ -374,6 +386,7 @@ def handle_facebook_messages(data):
 
                 sender_id = messaging_event["sender"]["id"]
                 user_message = message_obj["text"]
+                observation = GatewayRequest(metrics_service, "facebook")
 
                 log_event(
                     "request_received",
@@ -386,6 +399,13 @@ def handle_facebook_messages(data):
                     message_length=len(user_message),
                 )
 
-                coro = process_message_task(sender_id, user_message, mid=mid)
-                thread = threading.Thread(target=asyncio.run, args=(coro,))
-                thread.start()
+                coro = process_message_task(
+                    sender_id, user_message, mid=mid, observation=observation,
+                )
+                try:
+                    thread = threading.Thread(target=asyncio.run, args=(coro,))
+                    thread.start()
+                except BaseException:
+                    coro.close()
+                    observation.finish("error")
+                    raise

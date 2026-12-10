@@ -24,6 +24,7 @@ import subprocess
 import sys
 import textwrap
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -283,3 +284,51 @@ def test_ask_falls_back_to_non_member_when_member_lookup_fails(monkeypatch, caps
     events = [json.loads(line)["event"] for line in capsys.readouterr().err.splitlines()]
     assert "member_lookup_failed" in events
     assert "reply_sent" in events
+
+
+@pytest.mark.parametrize(
+    ("reason", "outcome"),
+    [("usage_limit", "rate_limited"), ("rejected", "rejected")],
+)
+def test_ask_counts_policy_replies_separately_from_answers(monkeypatch, reason, outcome):
+    metrics = Mock()
+    monkeypatch.setattr(discord_bot, "metrics_service", metrics)
+    monkeypatch.setattr(
+        discord_bot, "member_service",
+        Mock(find_user_by_platform=AsyncMock(return_value=None)),
+    )
+    monkeypatch.setattr(
+        discord_bot, "agent_service",
+        Mock(handle=AsyncMock(return_value=AgentResult(
+            text="policy reply", should_reply=True, reason=reason,
+        ))),
+    )
+    monkeypatch.setattr(discord_bot, "chat_history_service", Mock())
+    sent = []
+
+    asyncio.run(discord_bot.ask.callback(_interaction(sent), "question"))
+
+    assert sent == ["policy reply"]
+    metrics.record_gateway_message.assert_called_once_with("discord", outcome)
+    metrics.record_gateway_issue.assert_not_called()
+
+
+def test_ask_cancellation_finishes_the_request_once(monkeypatch):
+    metrics = Mock()
+    monkeypatch.setattr(discord_bot, "metrics_service", metrics)
+    monkeypatch.setattr(
+        discord_bot, "member_service",
+        Mock(find_user_by_platform=AsyncMock(return_value=None)),
+    )
+    monkeypatch.setattr(
+        discord_bot, "agent_service",
+        Mock(handle=AsyncMock(side_effect=asyncio.CancelledError)),
+    )
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(discord_bot.ask.callback(_interaction([]), "question"))
+
+    metrics.start_gateway_request.assert_called_once_with("discord")
+    metrics.record_gateway_message.assert_called_once_with("discord", "error")
+    metrics.finish_gateway_request.assert_called_once()
+    metrics.record_gateway_issue.assert_called_once_with("discord", "agent", "error")

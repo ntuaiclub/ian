@@ -36,7 +36,8 @@ class FakeDiscord:
 
 
 @pytest.mark.asyncio
-async def test_langgraph_adapter_maps_request_to_runtime(monkeypatch):
+@pytest.mark.parametrize("source_platform", [None, "local"])
+async def test_langgraph_adapter_maps_request_to_runtime(monkeypatch, source_platform):
     calls = []
     queued = []
     monkeypatch.setattr(logging, "local_logging", False)
@@ -75,6 +76,7 @@ async def test_langgraph_adapter_maps_request_to_runtime(monkeypatch):
         channel_id="channel-1",
         platform="Discord",
         account_id="account-1",
+        source_platform=source_platform,
     )
 
     assert calls == []
@@ -98,11 +100,12 @@ async def test_langgraph_adapter_maps_request_to_runtime(monkeypatch):
         "member": None,
         "summary": calls[2][2]["summary"],
         "correlation_id": request.correlation_id,
+        "source_platform": source_platform or request.platform,
     }
     assert len(queued) == 1
-    assert queued[0]["outcome"] == "completed"
+    assert queued[0]["status"] == "completed"
     assert queued[0]["response_length"] == len("agent response")
-    assert queued[0]["request_id"] == request.correlation_id
+    assert queued[0]["correlation_id"] == request.correlation_id
 
 
 @pytest.mark.asyncio
@@ -178,6 +181,9 @@ async def test_agent_request_queues_one_summary_including_all_tool_retries(
         correlations.append((
             config["metadata"]["correlation_id"],
             runtime.request_correlation_id.get(),
+            config["metadata"]["platform"],
+            runtime.request_platform.get(),
+            {"Discord": "discord", "FB": "facebook", "LINE": "line"}[session_id],
         ))
         callback = config["callbacks"][0]
         await asyncio.to_thread(
@@ -224,17 +230,21 @@ async def test_agent_request_queues_one_summary_including_all_tool_retries(
             assert response.reason == "error"
         else:
             assert response.text == "answer" * 40
-    assert all(config_id == context_id for config_id, context_id in correlations)
+    assert all(
+        config_id == context_id and source == context_source == expected
+        for config_id, context_id, source, context_source, expected in correlations
+    )
     assert runtime.request_correlation_id.get() is None
+    assert runtime.request_platform.get() == "unknown"
     assert [call.args[0] for call in metrics.record_agent_call.call_args_list] == [
         "error" if fail else "success"
     ] * 3
     assert len(queued) == 3
-    assert len({entry["request_id"] for entry in queued}) == 3
+    assert len({entry["correlation_id"] for entry in queued}) == 3
     for entry, platform in zip(queued, ("Discord", "FB", "LINE")):
         assert entry["platform"] == platform
-        assert entry["outcome"] == ("error" if fail else "completed")
-        assert entry["error_type"] == ("RuntimeError" if fail else None)
+        assert entry["status"] == ("error" if fail else "completed")
+        assert entry["details"]["error_type"] == ("RuntimeError" if fail else None)
         assert entry["tool_calls"] == {"event_retriever": 3 if fail else 2}
         assert entry["retries"] == (2 if fail else 1)
         assert entry["response_length"] == len(responses[0].text)
@@ -281,10 +291,10 @@ async def test_agent_summary_covers_requests_without_successful_generation(
         await adapter.generate(request)
 
     assert len(queued) == 1
-    assert queued[0]["outcome"] == ("error" if outcome == "startup_error" else outcome)
+    assert queued[0]["status"] == ("error" if outcome == "startup_error" else outcome)
     assert queued[0]["tool_calls"] == {}
     if outcome == "startup_error":
-        assert queued[0]["error_type"] == "ConnectionError"
+        assert queued[0]["details"]["error_type"] == "ConnectionError"
     assert "private" not in str(queued)
 
 

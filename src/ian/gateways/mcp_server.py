@@ -34,6 +34,7 @@ from ian.application.member_notifications import (
     EventNotFoundError,
     StaffPermissionError,
 )
+from ian.application.metrics import SOURCE_PLATFORMS
 from ian.config import (
     DISCORD_LOG_CHANNEL_ID,
     MCP_HOST,
@@ -42,7 +43,7 @@ from ian.config import (
 )
 from ian.bootstrap import get_application
 from ian.domain.time import TZ_TPE
-from ian.utils.logging import log_event, request_correlation_id
+from ian.utils.logging import log_event, request_correlation_id, request_platform
 
 warnings.filterwarnings("ignore", message="pkg_resources is deprecated")
 
@@ -85,25 +86,44 @@ def _instrument_mcp_tool(
                 if http_request is not None
                 else None
             )
+            source_platform = (
+                http_request.headers.get("X-Ian-Platform", "unknown")
+                if http_request is not None else "unknown"
+            )
+            valid_platform = source_platform in SOURCE_PLATFORMS
+            source_platform = source_platform if valid_platform else "unknown"
+            platform_token = request_platform.set(source_platform)
             try:
+                if not valid_platform:
+                    log_event(
+                        "request_metadata_rejected",
+                        "mcp_server",
+                        level="warning",
+                        reason="invalid_source_platform",
+                    )
                 return await function(*args, **kwargs)
             except Exception:
                 _mcp_tool_outcome.set("error")
                 raise
             finally:
-                metrics_service.record_mcp_tool(
-                    name,
-                    _mcp_tool_outcome.get(),
-                    time.monotonic() - started_at,
-                )
-                log_event(
-                    "tool_completed",
-                    "mcp_server",
-                    operation=name,
-                    status=_mcp_tool_outcome.get(),
-                )
-                _mcp_tool_outcome.reset(token)
-                request_correlation_id.reset(correlation_token)
+                try:
+                    metrics_service.record_mcp_tool(
+                        name,
+                        _mcp_tool_outcome.get(),
+                        time.monotonic() - started_at,
+                        platform=source_platform,
+                    )
+                    log_event(
+                        "tool_completed",
+                        "mcp_server",
+                        operation=name,
+                        status=_mcp_tool_outcome.get(),
+                        platform=source_platform,
+                    )
+                finally:
+                    request_platform.reset(platform_token)
+                    _mcp_tool_outcome.reset(token)
+                    request_correlation_id.reset(correlation_token)
 
         return wrapper
 
