@@ -134,6 +134,7 @@ async def chat_loop(
                         timestamp=time.time(),
                         channel_id="local-chat",
                         platform=Platform.DISCORD.value,
+                        source_platform="local",
                         account_id=identity.account_id,
                         member=user,
                     )

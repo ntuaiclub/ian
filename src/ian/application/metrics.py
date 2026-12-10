@@ -19,12 +19,14 @@
 #
 
 from collections.abc import Mapping
+import time
 from typing import Protocol
 
 
 MetricAttributes = Mapping[str, str]
 
 PLATFORMS = frozenset({"discord", "facebook", "line", "mcp", "webhook"})
+SOURCE_PLATFORMS = frozenset({"discord", "facebook", "line", "local", "unknown"})
 OUTCOMES = frozenset(
     {
         "error",
@@ -52,9 +54,20 @@ MCP_TOOLS = frozenset(
 )
 MEMBER_OPERATIONS = frozenset({"load", "lookup"})
 DEPENDENCIES = frozenset({"discord", "facebook", "line", "payload_mcp", "rag"})
+GATEWAY_STAGES = frozenset({"ingress", "identity", "agent", "delivery"})
+GATEWAY_OUTCOMES = frozenset(
+    {"success", "error", "no_response", "rate_limited", "rejected", "ignored"}
+)
 
 
 class MetricSink(Protocol):
+    def adjust(
+        self,
+        name: str,
+        value: int,
+        attributes: MetricAttributes | None = None,
+    ) -> None: ...
+
     def increment(
         self,
         name: str,
@@ -78,6 +91,14 @@ class MetricSink(Protocol):
 
 
 class NoOpMetricSink:
+    def adjust(
+        self,
+        name: str,
+        value: int,
+        attributes: MetricAttributes | None = None,
+    ) -> None:
+        pass
+
     def increment(
         self,
         name: str,
@@ -110,6 +131,15 @@ def _bounded(value: str, allowed: frozenset[str], label: str) -> str:
     return normalized
 
 
+def normalize_source_platform(platform: str) -> str:
+    normalized = platform.strip().lower()
+    return _bounded(
+        "facebook" if normalized == "fb" else normalized,
+        SOURCE_PLATFORMS,
+        "source platform",
+    )
+
+
 class ApplicationMetrics:
     """Record Ian metrics through bounded, privacy-safe dimensions."""
 
@@ -121,7 +151,38 @@ class ApplicationMetrics:
             "ian.gateway.messages",
             attributes={
                 "platform": _bounded(platform, PLATFORMS, "platform"),
-                "outcome": _bounded(outcome, OUTCOMES, "outcome"),
+                "outcome": _bounded(outcome, GATEWAY_OUTCOMES, "outcome"),
+            },
+        )
+
+    def start_gateway_request(self, platform: str) -> None:
+        attributes = {"platform": _bounded(platform, PLATFORMS, "platform")}
+        self.sink.increment("ian.gateway.requests", attributes=attributes)
+        self.sink.adjust("ian.gateway.requests.in_flight", 1, attributes)
+        for outcome in GATEWAY_OUTCOMES:
+            self.sink.increment(
+                "ian.gateway.messages", 0, {**attributes, "outcome": outcome},
+            )
+
+    def finish_gateway_request(
+        self, platform: str, outcome: str, duration_seconds: float,
+    ) -> None:
+        attributes = {
+            "platform": _bounded(platform, PLATFORMS, "platform"),
+            "outcome": _bounded(outcome, OUTCOMES, "outcome"),
+        }
+        self.sink.observe("ian.gateway.request.duration", duration_seconds, attributes)
+        self.sink.adjust(
+            "ian.gateway.requests.in_flight", -1, {"platform": attributes["platform"]},
+        )
+
+    def record_gateway_issue(self, platform: str, stage: str, severity: str) -> None:
+        self.sink.increment(
+            "ian.gateway.issues",
+            attributes={
+                "platform": _bounded(platform, PLATFORMS, "platform"),
+                "stage": _bounded(stage, GATEWAY_STAGES, "stage"),
+                "severity": _bounded(severity, frozenset({"error", "degraded"}), "severity"),
             },
         )
 
@@ -139,10 +200,13 @@ class ApplicationMetrics:
         tool: str,
         outcome: str,
         duration_seconds: float,
+        *,
+        platform: str = "unknown",
     ) -> None:
         attributes = {
             "tool": _bounded(tool, MCP_TOOLS, "tool"),
             "outcome": _bounded(outcome, OUTCOMES, "outcome"),
+            "platform": _bounded(platform, SOURCE_PLATFORMS, "source platform"),
         }
         self.sink.increment("ian.mcp.tool.calls", attributes=attributes)
         self.sink.observe(
@@ -231,3 +295,31 @@ class ApplicationMetrics:
 
 
 NO_OP_METRICS = ApplicationMetrics(NoOpMetricSink())
+
+
+class GatewayRequest:
+    """Track one text request across background work and platform delivery."""
+
+    def __init__(self, metrics: ApplicationMetrics, platform: str):
+        self.metrics = metrics
+        self.platform = platform
+        self.started_at = time.monotonic()
+        self.stage = "ingress"
+        self.finished = False
+        metrics.start_gateway_request(platform)
+
+    def degraded(self, stage: str) -> None:
+        self.metrics.record_gateway_issue(self.platform, stage, "degraded")
+
+    def finish(self, outcome: str, *, failure_stage: str | None = None) -> None:
+        if self.finished:
+            return
+        self.finished = True
+        self.metrics.record_gateway_message(self.platform, outcome)
+        self.metrics.finish_gateway_request(
+            self.platform, outcome, time.monotonic() - self.started_at,
+        )
+        if outcome == "error":
+            self.metrics.record_gateway_issue(
+                self.platform, failure_stage or self.stage, "error",
+            )

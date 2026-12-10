@@ -27,6 +27,7 @@ from linebot import LineBotApi, WebhookHandler
 from linebot.models import MessageEvent, TextMessage, TextSendMessage
 
 from ian.application.agent import AgentRequest
+from ian.application.metrics import GatewayRequest
 from ian.bootstrap import get_application
 from ian.config import (
     LINE_ALLOWED_GROUPS,
@@ -83,7 +84,7 @@ def handle_line_message(event):
         chat_id = event.source.user_id
 
     if source_type != "1on1" and chat_id not in LINE_ALLOWED_GROUPS:
-        metrics_service.record_gateway_message("line", "ignored")
+        GatewayRequest(metrics_service, "line").finish("ignored")
         log_event(
             "request_ignored",
             "line_webhook",
@@ -98,12 +99,18 @@ def handle_line_message(event):
     actual_question = user_text.strip()
 
     if not actual_question:
-        metrics_service.record_gateway_message("line", "rejected")
-        line_bot_api.reply_message(
-            event.reply_token, TextSendMessage(text="請輸入您的問題！")
-        )
+        observation = GatewayRequest(metrics_service, "line")
+        observation.stage = "delivery"
+        try:
+            line_bot_api.reply_message(
+                event.reply_token, TextSendMessage(text="請輸入您的問題！")
+            )
+            observation.finish("rejected")
+        finally:
+            observation.finish("error")
         return
 
+    observation = GatewayRequest(metrics_service, "line")
     log_event(
         "request_received",
         "line_webhook",
@@ -117,19 +124,28 @@ def handle_line_message(event):
     )
 
     coro = process_line_message_task(
-        event.reply_token, user_id, actual_question, chat_id, source_type
+        event.reply_token, user_id, actual_question, chat_id, source_type,
+        observation=observation,
     )
-    thread = threading.Thread(target=asyncio.run, args=(coro,))
-    thread.start()
+    try:
+        thread = threading.Thread(target=asyncio.run, args=(coro,))
+        thread.start()
+    except BaseException:
+        coro.close()
+        observation.finish("error")
+        raise
 
 
 async def process_line_message_task(
-    reply_token, user_id, user_message, chat_id, source_type="group"
+    reply_token, user_id, user_message, chat_id, source_type="group",
+    *, observation: GatewayRequest | None = None,
 ):
     """LINE 訊息背景處理任務。"""
+    observation = observation or GatewayRequest(metrics_service, "line")
     correlation_id = hash_identifier(reply_token)
     started_at = time.monotonic()
     try:
+        observation.stage = "identity"
         try:
             await asyncio.to_thread(
                 requests.post,
@@ -172,6 +188,7 @@ async def process_line_message_task(
             channel_id=chat_id,
             message_length=len(user_message),
         )
+        observation.stage = "agent"
         agent_result = await agent_service.handle(
             AgentRequest(
                 session_id=user_id,
@@ -188,7 +205,7 @@ async def process_line_message_task(
         )
 
         if not agent_result.should_reply:
-            metrics_service.record_gateway_message("line", "no_response")
+            observation.finish(agent_result.outcome)
             log_event(
                 "no_response",
                 "line_webhook",
@@ -202,7 +219,7 @@ async def process_line_message_task(
             return
 
         if agent_result.reason == "usage_limit":
-            metrics_service.record_gateway_message("line", "rate_limited")
+            observation.finish(agent_result.outcome)
             log_event(
                 "no_response",
                 "line_webhook",
@@ -220,6 +237,9 @@ async def process_line_message_task(
             if chunk.strip():
                 line_messages.append(TextSendMessage(text=chunk))
 
+        if not line_messages:
+            raise ValueError("Agent returned an empty reply")
+        observation.stage = "delivery"
         if line_messages:
             try:
                 await asyncio.to_thread(
@@ -269,8 +289,9 @@ async def process_line_message_task(
                         channel_id=chat_id,
                         message_count=len(line_messages),
                     )
+                    observation.degraded("delivery")
                 except Exception as push_error:
-                    metrics_service.record_gateway_message("line", "error")
+                    observation.finish("error")
                     log_event(
                         "external_send_failure",
                         "line_webhook",
@@ -286,6 +307,10 @@ async def process_line_message_task(
                     )
                     return
 
+        observation.finish(
+            agent_result.outcome,
+            failure_stage="agent" if agent_result.reason == "error" else None,
+        )
         await asyncio.to_thread(
             chat_history_service.record,
             platform=Platform.LINE,
@@ -294,12 +319,9 @@ async def process_line_message_task(
             user_message=user_message,
             bot_response=agent_result.text,
         )
-        metrics_service.record_gateway_message(
-            "line", "error" if agent_result.reason == "error" else "success"
-        )
 
     except Exception as e:
-        metrics_service.record_gateway_message("line", "error")
+        observation.finish("error")
         log_event(
             "request_failed",
             "line_webhook",
@@ -312,3 +334,5 @@ async def process_line_message_task(
             channel_id=chat_id,
             error=e,
         )
+    finally:
+        observation.finish("error")

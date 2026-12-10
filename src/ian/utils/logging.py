@@ -39,6 +39,7 @@ Identifier = str | int | None
 request_correlation_id: ContextVar[str | None] = ContextVar(
     "request_correlation_id", default=None
 )
+request_platform: ContextVar[str] = ContextVar("request_platform", default="unknown")
 
 _IDENTIFIER_FIELDS = frozenset(
     {

@@ -40,6 +40,14 @@ from ian.application.metrics import ApplicationMetrics, MetricAttributes
 
 INSTRUMENTS = {
     "ian.gateway.messages": ("counter", "{message}", "Gateway messages"),
+    "ian.gateway.requests": ("counter", "{request}", "Gateway text requests received"),
+    "ian.gateway.requests.in_flight": (
+        "up_down_counter", "{request}", "Gateway requests awaiting a terminal outcome",
+    ),
+    "ian.gateway.request.duration": (
+        "histogram", "s", "Time from gateway receipt to terminal outcome",
+    ),
+    "ian.gateway.issues": ("counter", "{issue}", "Gateway failures and recovered issues"),
     "ian.agent.calls": ("counter", "{call}", "Agent calls"),
     "ian.agent.call.duration": ("histogram", "s", "Agent call duration"),
     "ian.mcp.tool.calls": ("counter", "{call}", "MCP tool calls"),
@@ -76,6 +84,7 @@ _meter_provider: MeterProvider | None = None
 _in_memory_reader: InMemoryMetricReader | None = None
 
 _DURATION_HISTOGRAMS = (
+    "ian.gateway.request.duration",
     "ian.agent.call.duration",
     "ian.mcp.tool.duration",
     "ian.reminder.run.duration",
@@ -96,6 +105,8 @@ _DURATION_BOUNDARIES = (
     10,
     30,
     60,
+    120,
+    300,
 )
 _METRIC_VIEWS = tuple(
     View(
@@ -127,6 +138,7 @@ class OpenTelemetryMetricSink:
             if instrument is None:
                 factory = {
                     "counter": self.meter.create_counter,
+                    "up_down_counter": self.meter.create_up_down_counter,
                     "gauge": self.meter.create_gauge,
                     "histogram": self.meter.create_histogram,
                 }[kind]
@@ -143,6 +155,17 @@ class OpenTelemetryMetricSink:
         instrument = self._instrument(name)
         if INSTRUMENTS[name][0] != "counter":
             raise TypeError(f"Metric is not a counter: {name}")
+        instrument.add(value, attributes)
+
+    def adjust(
+        self,
+        name: str,
+        value: int,
+        attributes: MetricAttributes | None = None,
+    ) -> None:
+        instrument = self._instrument(name)
+        if INSTRUMENTS[name][0] != "up_down_counter":
+            raise TypeError(f"Metric is not an up/down counter: {name}")
         instrument.add(value, attributes)
 
     def observe(

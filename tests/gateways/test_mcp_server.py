@@ -37,7 +37,7 @@ from ian.application.rag import RagSearchResult
 from ian.domain.events import Event
 from ian.gateways import mcp_server
 from ian.infrastructure.agent import runtime
-from ian.utils.logging import request_correlation_id
+from ian.utils.logging import request_correlation_id, request_platform
 
 
 def _run(coro):
@@ -131,9 +131,12 @@ def test_mcp_http_calls_preserve_request_correlation_and_isolate_context(
     monkeypatch, capsys
 ):
     observed = []
+    sources = {
+        "request-one": "discord", "request-two": "line", "request-local": "local",
+    }
 
     async def get_tier(*_args):
-        observed.append(request_correlation_id.get())
+        observed.append((request_correlation_id.get(), request_platform.get()))
         await asyncio.sleep(0)
         return 0
 
@@ -151,9 +154,14 @@ def test_mcp_http_calls_preserve_request_correlation_and_isolate_context(
             ) as client:
                 async def call(correlation_id):
                     token = request_correlation_id.set(correlation_id)
+                    platform_token = request_platform.set(sources[correlation_id])
                     try:
                         async def send(request):
                             assert request.headers["X-Existing"] == "preserved"
+                            assert request.headers["X-Ian-Platform"] == sources[correlation_id]
+                            assert sum(
+                                key.lower() == "x-ian-platform" for key in request.headers
+                            ) == 1
                             response = await client.post(
                                 "/mcp",
                                 headers={
@@ -176,29 +184,123 @@ def test_mcp_http_calls_preserve_request_correlation_and_isolate_context(
 
                         await runtime._correlate_mcp_tool(
                             MCPToolCallRequest(
-                                name="event_retriever", args={}, server_name="Retriever",
-                                headers={"X-Existing": "preserved"},
+                                name="event_retriever", args={"platform": "Facebook"},
+                                server_name="Retriever",
+                                headers={
+                                    "X-Existing": "preserved",
+                                    "x-ian-platform": "facebook",
+                                    "x-correlation-id": "untrusted-id",
+                                },
                             ),
                             send,
                         )
                         assert request_correlation_id.get() == correlation_id
+                        assert request_platform.get() == sources[correlation_id]
                     finally:
+                        request_platform.reset(platform_token)
                         request_correlation_id.reset(token)
 
-                await asyncio.gather(call("request-one"), call("request-two"))
+                await asyncio.gather(*(call(correlation_id) for correlation_id in sources))
         assert request_correlation_id.get() is None
+        assert request_platform.get() == "unknown"
 
     _run(run())
 
-    assert sorted(observed) == ["request-one", "request-two"]
+    assert sorted(observed) == sorted(sources.items())
     entries = [
         json.loads(line) for line in capsys.readouterr().err.splitlines()
         if line.startswith("{")
     ]
     completed = [entry for entry in entries if entry["event"] == "tool_completed"]
     assert {entry["correlation_id"] for entry in completed} == {
-        "request-one", "request-two"
+        "request-one", "request-two", "request-local",
     }
+    assert {
+        entry["correlation_id"]: entry["platform"] for entry in completed
+    } == sources
+
+
+@pytest.mark.parametrize("source", [None, "private-platform"])
+def test_direct_mcp_calls_use_unknown_source_without_trusting_tool_arguments(
+    monkeypatch, capsys, source,
+):
+    observed = []
+    metric_records = []
+
+    async def get_tier(*_args):
+        observed.append(request_platform.get())
+        raise RuntimeError("private dependency failure")
+
+    monkeypatch.setattr(mcp_server.member_service, "get_member_tier", get_tier)
+    monkeypatch.setattr(
+        mcp_server.metrics_service, "record_mcp_tool",
+        lambda tool, outcome, duration, *, platform: metric_records.append(
+            (tool, outcome, platform)
+        ),
+    )
+    server = mcp_server.FastMCP(stateless_http=True)
+    server.tool(name="event_retriever")(mcp_server.event_retriever)
+    app = server.streamable_http_app()
+
+    async def run():
+        token = request_platform.set("line")
+        try:
+            async with app.router.lifespan_context(app):
+                async with httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=app),
+                    base_url="http://127.0.0.1:8000",
+                ) as client:
+                    headers = {"Accept": "application/json, text/event-stream"}
+                    if source is not None:
+                        headers["X-Ian-Platform"] = source
+                    response = await client.post("/mcp", headers=headers, json={
+                        "jsonrpc": "2.0", "id": "request", "method": "tools/call",
+                        "params": {
+                            "name": "event_retriever",
+                            "arguments": {"platform": "Discord", "account_id": "account"},
+                        },
+                    })
+                    assert response.status_code == 200
+            assert request_platform.get() == "line"
+        finally:
+            request_platform.reset(token)
+
+    _run(run())
+
+    assert observed == ["unknown"]
+    assert metric_records == [("event_retriever", "failure", "unknown")]
+    output = capsys.readouterr().err
+    assert ("invalid_source_platform" in output) == (source is not None)
+    assert "private-platform" not in output
+
+
+@pytest.mark.parametrize("failure", ["tool", "metrics"])
+def test_mcp_source_context_is_restored_even_when_cleanup_fails(monkeypatch, failure):
+    def record(*_args, **_kwargs):
+        if failure == "metrics":
+            raise RuntimeError("metrics failure")
+
+    monkeypatch.setattr(mcp_server.metrics_service, "record_mcp_tool", record)
+
+    @mcp_server._instrument_mcp_tool("event_retriever")
+    async def tool():
+        assert request_platform.get() == "unknown"
+        if failure == "tool":
+            raise RuntimeError("tool failure")
+
+    async def run():
+        platform_token = request_platform.set("local")
+        correlation_token = request_correlation_id.set("parent-request")
+        try:
+            with pytest.raises(RuntimeError, match=f"{failure} failure"):
+                await tool()
+            assert request_platform.get() == "local"
+            assert request_correlation_id.get() == "parent-request"
+        finally:
+            request_correlation_id.reset(correlation_token)
+            request_platform.reset(platform_token)
+
+    _run(run())
 
 
 def test_qa_retriever_reports_uninitialized_rag(monkeypatch):
@@ -292,7 +394,7 @@ def test_member_tool_wrappers_return_messages_and_handle_exceptions(
     monkeypatch.setattr(
         mcp_server.metrics_service,
         "record_mcp_tool",
-        lambda tool, outcome, duration: metric_records.append((tool, outcome)),
+        lambda tool, outcome, duration, *, platform: metric_records.append((tool, outcome)),
     )
     tool = getattr(mcp_server, tool_name)
 
@@ -385,7 +487,7 @@ def test_notify_members_sends_custom_notification(monkeypatch):
     monkeypatch.setattr(
         mcp_server.metrics_service,
         "record_mcp_tool",
-        lambda tool, outcome, duration: metric_records.append((tool, outcome)),
+        lambda tool, outcome, duration, *, platform: metric_records.append((tool, outcome)),
     )
 
     result = _run(

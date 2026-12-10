@@ -1,7 +1,5 @@
 {
-  "annotations": {
-    "list": []
-  },
+  "annotations": {"list": []},
   "editable": true,
   "fiscalYearStartMonth": 0,
   "graphTooltip": 1,
@@ -9,100 +7,150 @@
   "links": [],
   "panels": [
     {
-      "datasource": {"type": "prometheus", "uid": "prometheus"},
-      "fieldConfig": {"defaults": {"unit": "reqps"}, "overrides": []},
-      "gridPos": {"h": 5, "w": 6, "x": 0, "y": 0},
       "id": 1,
-      "options": {"colorMode": "value", "graphMode": "area", "justifyMode": "auto", "orientation": "auto", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}, "textMode": "auto"},
-      "targets": [{"editorMode": "code", "expr": "sum(rate(ian_gateway_messages_total[$__rate_interval]))", "legendFormat": "messages/s", "range": true, "refId": "A"}],
-      "title": "Gateway message rate",
-      "type": "stat"
+      "type": "table",
+      "title": "Platform request outcomes",
+      "description": "One text event per request, including ignored duplicates and rejected input. A successful answer means normal generation and complete platform API acceptance, not user reads or answer correctness. Friendly error replies remain errors. Counts are increase estimates over the selected range; events near process startup can be undercounted. Missing telemetry is not zero.",
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 24, "x": 0, "y": 0},
+      "fieldConfig": {
+        "defaults": {"unit": "short", "decimals": 0, "noValue": "No data"},
+        "overrides": [{"matcher": {"id": "byName", "options": "Reply p95"}, "properties": [{"id": "unit", "value": "s"}, {"id": "decimals", "value": 2}]}]
+      },
+      "options": {"showHeader": true, "cellHeight": "sm"},
+      "targets": [
+        {"refId": "A", "expr": "sum by (platform) (increase(ian_gateway_requests_total{service_name=~\"$traffic\",platform=~\"$platform\"}[$__range]))", "instant": true, "format": "table"},
+        {"refId": "B", "expr": "sum by (platform) (ian_gateway_requests_in_flight{service_name=~\"$traffic\",platform=~\"$platform\"})", "instant": true, "format": "table"},
+        {"refId": "C", "expr": "sum by (platform) (increase(ian_gateway_messages_total{service_name=~\"$traffic\",platform=~\"$platform\",outcome=\"success\"}[$__range]))", "instant": true, "format": "table"},
+        {"refId": "D", "expr": "sum by (platform) (increase(ian_gateway_messages_total{service_name=~\"$traffic\",platform=~\"$platform\",outcome=\"no_response\"}[$__range]))", "instant": true, "format": "table"},
+        {"refId": "E", "expr": "sum by (platform) (increase(ian_gateway_messages_total{service_name=~\"$traffic\",platform=~\"$platform\",outcome=\"rate_limited\"}[$__range]))", "instant": true, "format": "table"},
+        {"refId": "F", "expr": "sum by (platform) (increase(ian_gateway_messages_total{service_name=~\"$traffic\",platform=~\"$platform\",outcome=\"rejected\"}[$__range]))", "instant": true, "format": "table"},
+        {"refId": "G", "expr": "sum by (platform) (increase(ian_gateway_messages_total{service_name=~\"$traffic\",platform=~\"$platform\",outcome=\"ignored\"}[$__range]))", "instant": true, "format": "table"},
+        {"refId": "H", "expr": "sum by (platform) (increase(ian_gateway_messages_total{service_name=~\"$traffic\",platform=~\"$platform\",outcome=\"error\"}[$__range]))", "instant": true, "format": "table"},
+        {"refId": "I", "expr": "histogram_quantile(0.95, sum by (platform, le) (rate(ian_gateway_request_duration_seconds_bucket{service_name=~\"$traffic\",platform=~\"$platform\",outcome=\"success\"}[$__range])))", "instant": true, "format": "table"}
+      ],
+      "transformations": [
+        {"id": "merge", "options": {}},
+        {"id": "organize", "options": {"excludeByName": {"Time": true, "Time 1": true, "Time 2": true, "Time 3": true, "Time 4": true, "Time 5": true, "Time 6": true, "Time 7": true, "Time 8": true}, "renameByName": {"platform": "Platform", "Value #A": "Received", "Value #B": "In flight", "Value #C": "Answered", "Value #D": "No response", "Value #E": "Rate limited", "Value #F": "Rejected", "Value #G": "Ignored", "Value #H": "Failed", "Value #I": "Reply p95"}}}
+      ]
     },
     {
-      "datasource": {"type": "prometheus", "uid": "prometheus"},
-      "fieldConfig": {"defaults": {"unit": "reqps"}, "overrides": []},
-      "gridPos": {"h": 5, "w": 6, "x": 6, "y": 0},
       "id": 2,
-      "options": {"colorMode": "value", "graphMode": "area", "justifyMode": "auto", "orientation": "auto", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}, "textMode": "auto"},
-      "targets": [{"editorMode": "code", "expr": "sum(rate(ian_gateway_messages_total{outcome=~\"error|failure\"}[$__rate_interval]))", "legendFormat": "errors/s", "range": true, "refId": "A"}],
-      "title": "Gateway error rate",
-      "type": "stat"
+      "type": "timeseries",
+      "title": "Request traffic",
+      "description": "Received text events per second by platform. Retries, tool calls and response chunks are not additional requests. Failure counts are shown separately.",
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 9, "x": 0, "y": 8},
+      "fieldConfig": {"defaults": {"unit": "reqps", "min": 0}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"refId": "A", "expr": "sum by (platform) (rate(ian_gateway_requests_total{service_name=~\"$traffic\",platform=~\"$platform\"}[$__rate_interval]))", "legendFormat": "{{platform}} / received", "range": true}
+      ]
     },
     {
-      "datasource": {"type": "prometheus", "uid": "prometheus"},
-      "fieldConfig": {"defaults": {"unit": "s"}, "overrides": []},
-      "gridPos": {"h": 5, "w": 6, "x": 12, "y": 0},
-      "id": 3,
-      "options": {"colorMode": "value", "graphMode": "area", "justifyMode": "auto", "orientation": "auto", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}, "textMode": "auto"},
-      "targets": [{"editorMode": "code", "expr": "histogram_quantile(0.95, sum by (le) (rate(ian_agent_call_duration_seconds_bucket[$__rate_interval])))", "legendFormat": "p95", "range": true, "refId": "A"}],
-      "title": "Agent latency p95",
-      "type": "stat"
-    },
-    {
-      "datasource": {"type": "prometheus", "uid": "prometheus"},
-      "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []},
-      "gridPos": {"h": 5, "w": 6, "x": 18, "y": 0},
-      "id": 4,
-      "options": {"colorMode": "value", "graphMode": "none", "justifyMode": "auto", "orientation": "auto", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}, "textMode": "auto"},
-      "targets": [{"editorMode": "code", "expr": "max(ian_rag_initialized_ratio)", "legendFormat": "initialized", "range": true, "refId": "A"}],
-      "title": "RAG initialized",
-      "type": "stat"
-    },
-    {
-      "datasource": {"type": "prometheus", "uid": "prometheus"},
-      "fieldConfig": {"defaults": {"unit": "reqps"}, "overrides": []},
-      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 5},
-      "id": 5,
-      "options": {"legend": {"calcs": [], "displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
-      "targets": [{"editorMode": "code", "expr": "sum by (platform, outcome) (rate(ian_gateway_messages_total[$__rate_interval]))", "legendFormat": "{{platform}} / {{outcome}}", "range": true, "refId": "A"}],
-      "title": "Gateway outcomes",
-      "type": "timeseries"
-    },
-    {
-      "datasource": {"type": "prometheus", "uid": "prometheus"},
-      "fieldConfig": {"defaults": {"unit": "reqps"}, "overrides": []},
-      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 5},
       "id": 6,
-      "options": {"legend": {"calcs": [], "displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
-      "targets": [{"editorMode": "code", "expr": "sum by (tool, outcome) (rate(ian_mcp_tool_calls_total[$__rate_interval]))", "legendFormat": "{{tool}} / {{outcome}}", "range": true, "refId": "A"}],
-      "title": "MCP tool outcomes",
-      "type": "timeseries"
+      "type": "timeseries",
+      "title": "Failed requests per interval",
+      "description": "Failure count per chart interval, not failures per second. The sampling step and increase window follow the chart interval (minimum 1 minute), so buckets do not overlap. Counts are estimates between scrapes; the latest incomplete bucket may not yet be visible.",
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 9, "x": 9, "y": 8},
+      "interval": "1m",
+      "fieldConfig": {"defaults": {"unit": "short", "decimals": 0, "min": 0, "custom": {"drawStyle": "bars", "fillOpacity": 80, "lineWidth": 0, "barAlignment": -1}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"refId": "A", "expr": "sum by (platform) (increase(ian_gateway_messages_total{service_name=~\"$traffic\",platform=~\"$platform\",outcome=\"error\"}[$__interval]))", "legendFormat": "{{platform}} / failed", "range": true, "interval": "1m"}
+      ]
     },
     {
-      "datasource": {"type": "prometheus", "uid": "prometheus"},
-      "fieldConfig": {"defaults": {"unit": "s"}, "overrides": []},
-      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 13},
       "id": 7,
-      "options": {"legend": {"calcs": [], "displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
-      "targets": [{"editorMode": "code", "expr": "histogram_quantile(0.95, sum by (le, tool) (rate(ian_mcp_tool_duration_seconds_bucket[$__rate_interval])))", "legendFormat": "{{tool}}", "range": true, "refId": "A"}],
-      "title": "MCP tool latency p95",
-      "type": "timeseries"
+      "type": "stat",
+      "title": "Request error rate",
+      "description": "Failed / (answered + failed) over the selected time range and platforms. Excludes ignored, rejected, rate-limited and intentional no-response outcomes. Friendly error replies remain failures. No eligible requests or missing telemetry shows No data, not 0%.",
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 6, "x": 18, "y": 8},
+      "fieldConfig": {"defaults": {"unit": "percent", "decimals": 1, "min": 0, "max": 100, "noValue": "No data"}, "overrides": []},
+      "options": {"colorMode": "none", "graphMode": "none", "justifyMode": "auto", "orientation": "auto", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}, "textMode": "value"},
+      "targets": [
+        {"refId": "A", "expr": "100 * sum(increase(ian_gateway_messages_total{service_name=~\"$traffic\",platform=~\"$platform\",outcome=\"error\"}[$__range])) / (sum(increase(ian_gateway_messages_total{service_name=~\"$traffic\",platform=~\"$platform\",outcome=~\"success|error\"}[$__range])) > 0)", "instant": true}
+      ]
     },
     {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Successful reply latency",
+      "description": "Gateway receipt through identity lookup, dispatch, Agent/tools and complete platform API acceptance. Excludes persistence after delivery, policy outcomes and failures. Not Agent-only latency.",
       "datasource": {"type": "prometheus", "uid": "prometheus"},
-      "fieldConfig": {"defaults": {"unit": "reqps"}, "overrides": []},
-      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 13},
-      "id": 8,
-      "options": {"legend": {"calcs": [], "displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
-      "targets": [{"editorMode": "code", "expr": "sum by (platform, outcome) (rate(ian_reminder_notifications_total[$__rate_interval]))", "legendFormat": "{{platform}} / {{outcome}}", "range": true, "refId": "A"}],
-      "title": "Reminder delivery outcomes",
-      "type": "timeseries"
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 16},
+      "fieldConfig": {"defaults": {"unit": "s", "min": 0}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"refId": "A", "expr": "histogram_quantile(0.50, sum by (platform, le) (rate(ian_gateway_request_duration_seconds_bucket{service_name=~\"$traffic\",platform=~\"$platform\",outcome=\"success\"}[$__rate_interval])))", "legendFormat": "{{platform}} / p50", "range": true},
+        {"refId": "B", "expr": "histogram_quantile(0.95, sum by (platform, le) (rate(ian_gateway_request_duration_seconds_bucket{service_name=~\"$traffic\",platform=~\"$platform\",outcome=\"success\"}[$__rate_interval])))", "legendFormat": "{{platform}} / p95", "range": true}
+      ]
     },
     {
+      "id": 4,
+      "type": "table",
+      "title": "Request failures and recovered issues",
+      "description": "Terminal request failures versus recovered degradation, grouped by platform and stage. Agent includes runtime queueing and model execution. Tool-level failures are shown separately because recovery may still produce a successful answer.",
       "datasource": {"type": "prometheus", "uid": "prometheus"},
-      "fieldConfig": {"defaults": {"unit": "reqps"}, "overrides": []},
-      "gridPos": {"h": 8, "w": 24, "x": 0, "y": 21},
-      "id": 9,
-      "options": {"legend": {"calcs": [], "displayMode": "table", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
-      "targets": [{"editorMode": "code", "expr": "sum by (dependency, outcome, service_name) (rate(ian_dependency_checks_total[$__rate_interval]))", "legendFormat": "{{service_name}} / {{dependency}} / {{outcome}}", "range": true, "refId": "A"}],
-      "title": "Dependency readiness checks",
-      "type": "timeseries"
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 16},
+      "fieldConfig": {"defaults": {"unit": "short", "decimals": 0, "noValue": "No data"}, "overrides": []},
+      "options": {"showHeader": true, "cellHeight": "sm"},
+      "targets": [
+        {"refId": "A", "expr": "sum by (platform, stage, severity) (increase(ian_gateway_issues_total{service_name=~\"$traffic\",platform=~\"$platform\"}[$__range]))", "instant": true, "format": "table"}
+      ],
+      "transformations": [{"id": "organize", "options": {"excludeByName": {"Time": true}, "renameByName": {"platform": "Platform", "stage": "Stage", "severity": "Severity", "Value": "Issues"}}}]
+    },
+    {
+      "id": 5,
+      "type": "table",
+      "title": "Tool execution",
+      "description": "Calls are filtered by the originating request platform, not the platform argument supplied to a tool. Local chat is local; direct calls without source metadata are unknown. Calls are not user requests: one request may call a tool repeatedly. Technical failures include failure/error/not_ready; permission and validation rejections are separate. Zero failures/rejections are shown only for tools with observed calls. Latency uses successful calls only.",
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 9, "w": 24, "x": 0, "y": 24},
+      "fieldConfig": {
+        "defaults": {"unit": "short", "decimals": 0, "noValue": "No data"},
+        "overrides": [{"matcher": {"id": "byName", "options": "Success p95"}, "properties": [{"id": "unit", "value": "s"}, {"id": "decimals", "value": 2}]}]
+      },
+      "options": {"showHeader": true, "cellHeight": "sm"},
+      "targets": [
+        {"refId": "A", "expr": "sum by (tool) (increase(ian_mcp_tool_calls_total{service_name=~\"$traffic\",platform=~\"$platform\"}[$__range]))", "instant": true, "format": "table"},
+        {"refId": "B", "expr": "sum by (tool) (increase(ian_mcp_tool_calls_total{service_name=~\"$traffic\",platform=~\"$platform\",outcome=~\"failure|error|not_ready\"}[$__range])) or on (tool) (0 * sum by (tool) (increase(ian_mcp_tool_calls_total{service_name=~\"$traffic\",platform=~\"$platform\"}[$__range])))", "instant": true, "format": "table"},
+        {"refId": "C", "expr": "sum by (tool) (increase(ian_mcp_tool_calls_total{service_name=~\"$traffic\",platform=~\"$platform\",outcome=\"rejected\"}[$__range])) or on (tool) (0 * sum by (tool) (increase(ian_mcp_tool_calls_total{service_name=~\"$traffic\",platform=~\"$platform\"}[$__range])))", "instant": true, "format": "table"},
+        {"refId": "D", "expr": "histogram_quantile(0.95, sum by (tool, le) (rate(ian_mcp_tool_duration_seconds_bucket{service_name=~\"$traffic\",platform=~\"$platform\",outcome=\"success\"}[$__range])))", "instant": true, "format": "table"}
+      ],
+      "transformations": [
+        {"id": "merge", "options": {}},
+        {"id": "organize", "options": {"excludeByName": {"Time": true, "Time 1": true, "Time 2": true, "Time 3": true}, "renameByName": {"tool": "Tool", "Value #A": "Calls", "Value #B": "Technical failures", "Value #C": "Rejected", "Value #D": "Success p95"}}}
+      ]
     }
   ],
   "refresh": "15s",
   "schemaVersion": 40,
   "tags": ["ian", "observability"],
-  "templating": {"list": []},
+  "templating": {
+    "list": [{
+      "name": "traffic",
+      "label": "Traffic",
+      "type": "custom",
+      "query": "Application : .+-(discord|webhook|mcp), Local E2E : ian-e2e-.*",
+      "current": {"text": "Application", "value": ".+-(discord|webhook|mcp)"},
+      "options": [
+        {"text": "Application", "value": ".+-(discord|webhook|mcp)", "selected": true},
+        {"text": "Local E2E", "value": "ian-e2e-.*", "selected": false}
+      ]
+    }, {
+      "name": "platform",
+      "label": "Platform",
+      "type": "custom",
+      "query": "discord,line,facebook,local,unknown",
+      "multi": true,
+      "includeAll": true,
+      "allValue": ".*",
+      "current": {"text": "All", "value": "$__all"}
+    }]
+  },
   "time": {"from": "now-6h", "to": "now"},
   "timepicker": {},
   "timezone": "browser",

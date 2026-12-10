@@ -45,7 +45,7 @@ def unwrap_exception(exc: BaseException) -> BaseException:
 @dataclass
 class RequestSummary:
     platform: str
-    request_id: str = field(default_factory=lambda: uuid4().hex)
+    correlation_id: str = field(default_factory=lambda: uuid4().hex)
     started_at: float = field(default_factory=time.monotonic)
     outcome: str = "completed"
     response_length: int = 0
@@ -65,17 +65,20 @@ class RequestSummary:
     def emit(self) -> None:
         with self._lock:
             tool_calls = dict(self.tool_calls)
-        add_log(
-            "REQUEST_SUMMARY",
+        entry = log_event(
+            "request_summary",
+            "agent_logging",
             platform=self.platform,
-            request_id=self.request_id,
-            outcome=self.outcome,
+            correlation_id=self.correlation_id,
+            status=self.outcome,
             duration_ms=elapsed_ms(self.started_at),
             tool_calls=tool_calls,
             retries=self.retries,
             response_length=self.response_length,
-            error_type=self.error_type,
+            details={"error_type": self.error_type},
         )
+        if not local_logging:
+            log_queue.put(entry)
 
 
 def configure_discord_logging(
@@ -204,6 +207,7 @@ def _send_log_to_discord_sync(log_entry: dict):
                 level="warning",
                 platform="Discord",
                 status="failure",
+                correlation_id=log_entry["correlation_id"],
                 channel_id=LOG_CHANNEL_ID,
                 operation="send_agent_log",
                 http_status=response.status_code,
@@ -215,6 +219,7 @@ def _send_log_to_discord_sync(log_entry: dict):
             level="error",
             platform="Discord",
             status="error",
+            correlation_id=log_entry["correlation_id"],
             channel_id=LOG_CHANNEL_ID,
             operation="send_agent_log",
             error=e,
@@ -226,14 +231,14 @@ def format_log_message(log_entry: dict) -> str:
     tools = ", ".join(
         f"{name} x{count}" for name, count in sorted(log_entry["tool_calls"].items())
     ) or "none"
-    error = log_entry["error_type"]
+    error = log_entry["details"]["error_type"]
     error_line = f"Error    : {error}\n" if error else ""
     return (
         "```\n"
         f"[{log_entry['timestamp']}] REQUEST_SUMMARY\n"
         f"Platform : {log_entry['platform']}\n"
-        f"Request  : {log_entry['request_id']}\n"
-        f"Status   : {log_entry['outcome']}\n"
+        f"Request  : {log_entry['correlation_id']}\n"
+        f"Status   : {log_entry['status']}\n"
         f"Duration : {log_entry['duration_ms'] / 1000:.2f}s\n"
         f"Tools    : {tools}\n"
         f"Retries  : {log_entry['retries']}\n"
@@ -244,22 +249,16 @@ def format_log_message(log_entry: dict) -> str:
 
 
 def add_log(log_type: str, **kwargs):
-    """Keep step events local and queue only request summaries for Discord."""
-    if local_logging or log_type != "REQUEST_SUMMARY":
-        log_event(
-            "agent_log",
-            "agent_logging",
-            status="local",
-            log_type=log_type,
-            tool_name=kwargs.get("tool_name"),
-            details={
-                key: value
-                for key, value in kwargs.items()
-                if key not in {"args", "result"}
-            },
-        )
-        return
-    tz_taipei = timezone(timedelta(hours=8))
-    timestamp = datetime.now(tz_taipei).strftime("%H:%M:%S")
-    log_entry = {"type": log_type, "timestamp": timestamp, **kwargs}
-    log_queue.put(log_entry)
+    """Keep step events local; RequestSummary owns Discord summaries."""
+    log_event(
+        "agent_log",
+        "agent_logging",
+        status="local",
+        log_type=log_type,
+        tool_name=kwargs.get("tool_name"),
+        details={
+            key: value
+            for key, value in kwargs.items()
+            if key not in {"args", "result"}
+        },
+    )

@@ -121,6 +121,7 @@ async def test_chat_switches_real_identities_without_sharing_memory_or_resetting
     assert first.user_name == users["ian-test-member"].name
     assert first.user_role == users["ian-test-member"].member_role()
     assert first.platform == "discord"
+    assert all(request.source_platform == "local" for request in adapter.requests)
     assert third.account_id == "ian-test-staff"
     assert third.member is users["ian-test-staff"]
     assert third.user_role == users["ian-test-staff"].member_role()
