@@ -82,17 +82,6 @@ class MemberNotificationService:
         delivery = await deliver_message(self.sender, recipients, message)
         return EventNotificationResult(event, delivery)
 
-    async def notify_custom(
-        self,
-        platform: str,
-        account_id: str,
-        custom_message: str,
-    ) -> DeliveryReport:
-        await self._require_staff(platform, account_id)
-        recipients = await self.members.list_reminder_recipients()
-        message = f"NTUAI 通知\n\n{custom_message.strip()}"
-        return await deliver_message(self.sender, recipients, message)
-
     async def list_upcoming(
         self,
         platform: str,

@@ -48,7 +48,6 @@ metrics_service = application.metrics
 
 
 def get_line_user_profile(user_id):
-    """使用 LINE Profile API 取得使用者顯示名稱"""
     try:
         profile = line_bot_api.get_profile(user_id)
         return profile.display_name
@@ -66,14 +65,100 @@ def get_line_user_profile(user_id):
         return None
 
 
+async def _send_loading_indicator(chat_id: str, correlation_id: str) -> None:
+    try:
+        await asyncio.to_thread(
+            requests.post,
+            "https://api.line.me/v2/bot/chat/loading/start",
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {LINE_CHANNEL_ACCESS_TOKEN}",
+            },
+            json={"chatId": chat_id, "loadingSeconds": 20},
+            timeout=3,
+        )
+    except Exception as error:
+        log_event(
+            "external_send_failure",
+            "line_webhook",
+            level="error",
+            platform="LINE",
+            status="error",
+            correlation_id=correlation_id,
+            channel_id=chat_id,
+            operation="loading_indicator",
+            error=error,
+        )
+
+
+async def _reply_or_push_message(
+    reply_token: str,
+    chat_id: str,
+    messages: list[TextSendMessage],
+    *,
+    user_id: str,
+    started_at: float,
+    observation: GatewayRequest,
+) -> bool:
+    correlation_id = hash_identifier(reply_token)
+    delivery_status = "success"
+    try:
+        await asyncio.to_thread(line_bot_api.reply_message, reply_token, messages)
+    except Exception as reply_error:
+        log_event(
+            "external_send_failure",
+            "line_webhook",
+            level="error",
+            platform="LINE",
+            status="error",
+            duration_ms=elapsed_ms(started_at),
+            correlation_id=correlation_id,
+            user_id=user_id,
+            channel_id=chat_id,
+            operation="reply_message",
+            error=reply_error,
+        )
+        try:
+            await asyncio.to_thread(line_bot_api.push_message, chat_id, messages)
+        except Exception as push_error:
+            log_event(
+                "external_send_failure",
+                "line_webhook",
+                level="error",
+                platform="LINE",
+                status="error",
+                duration_ms=elapsed_ms(started_at),
+                correlation_id=correlation_id,
+                user_id=user_id,
+                channel_id=chat_id,
+                operation="push_message_fallback",
+                error=push_error,
+            )
+            return False
+        delivery_status = "fallback_success"
+
+    log_event(
+        "reply_sent",
+        "line_webhook",
+        platform="LINE",
+        status=delivery_status,
+        duration_ms=elapsed_ms(started_at),
+        correlation_id=correlation_id,
+        user_id=user_id,
+        channel_id=chat_id,
+        message_count=len(messages),
+    )
+    if delivery_status == "fallback_success":
+        observation.degraded("delivery")
+    return True
+
+
 @line_handler.add(MessageEvent, message=TextMessage)
 def handle_line_message(event):
-    """處理 LINE 訊息事件。"""
+    # Get user's info
     user_text = event.message.text
     user_id = event.source.user_id
 
-    source_type = "1on1"
-    chat_id = None
     if hasattr(event.source, "group_id"):
         chat_id = event.source.group_id
         source_type = "group"
@@ -81,7 +166,8 @@ def handle_line_message(event):
         chat_id = event.source.room_id
         source_type = "room"
     else:
-        chat_id = event.source.user_id
+        chat_id = user_id
+        source_type = "1on1"
 
     if source_type != "1on1" and chat_id not in LINE_ALLOWED_GROUPS:
         GatewayRequest(metrics_service, "line").finish("ignored")
@@ -140,35 +226,13 @@ async def process_line_message_task(
     reply_token, user_id, user_message, chat_id, source_type="group",
     *, observation: GatewayRequest | None = None,
 ):
-    """LINE 訊息背景處理任務。"""
+    """Resolve the sender, invoke the agent, deliver the reply, and record history."""
     observation = observation or GatewayRequest(metrics_service, "line")
     correlation_id = hash_identifier(reply_token)
     started_at = time.monotonic()
     try:
         observation.stage = "identity"
-        try:
-            await asyncio.to_thread(
-                requests.post,
-                "https://api.line.me/v2/bot/chat/loading/start",
-                headers={
-                    "Content-Type": "application/json",
-                    "Authorization": f"Bearer {LINE_CHANNEL_ACCESS_TOKEN}",
-                },
-                json={"chatId": chat_id, "loadingSeconds": 20},
-                timeout=3,
-            )
-        except Exception as error:
-            log_event(
-                "external_send_failure",
-                "line_webhook",
-                level="error",
-                platform="LINE",
-                status="error",
-                correlation_id=correlation_id,
-                channel_id=chat_id,
-                operation="loading_indicator",
-                error=error,
-            )
+        await _send_loading_indicator(chat_id, correlation_id)
 
         member = await member_service.find_user_by_platform("LINE", user_id)
         user_name = (
@@ -204,108 +268,41 @@ async def process_line_message_task(
             )
         )
 
-        if not agent_result.should_reply:
+        if not agent_result.should_reply or agent_result.reason == "usage_limit":
             observation.finish(agent_result.outcome)
             log_event(
                 "no_response",
                 "line_webhook",
                 platform="LINE",
-                status="success",
+                status="success" if not agent_result.should_reply else "rate_limited",
                 duration_ms=elapsed_ms(started_at),
                 correlation_id=correlation_id,
                 user_id=user_id,
-                reason="agent_decision",
+                reason="agent_decision" if not agent_result.should_reply else "usage_limit",
             )
             return
 
-        if agent_result.reason == "usage_limit":
-            observation.finish(agent_result.outcome)
-            log_event(
-                "no_response",
-                "line_webhook",
-                platform="LINE",
-                status="rate_limited",
-                duration_ms=elapsed_ms(started_at),
-                correlation_id=correlation_id,
-                user_id=user_id,
-                reason="usage_limit",
-            )
-            return
-
-        line_messages = []
-        for chunk in split_message_chunks(agent_result.text):
-            if chunk.strip():
-                line_messages.append(TextSendMessage(text=chunk))
+        line_messages = [
+            TextSendMessage(text=chunk)
+            for chunk in split_message_chunks(agent_result.text)
+            if chunk.strip()
+        ]
 
         if not line_messages:
             raise ValueError("Agent returned an empty reply")
+
         observation.stage = "delivery"
-        if line_messages:
-            try:
-                await asyncio.to_thread(
-                    line_bot_api.reply_message,
-                    reply_token,
-                    line_messages,
-                )
-                log_event(
-                    "reply_sent",
-                    "line_webhook",
-                    platform="LINE",
-                    status="success",
-                    duration_ms=elapsed_ms(started_at),
-                    correlation_id=correlation_id,
-                    user_id=user_id,
-                    channel_id=chat_id,
-                    message_count=len(line_messages),
-                )
-            except Exception as reply_err:
-                log_event(
-                    "external_send_failure",
-                    "line_webhook",
-                    level="error",
-                    platform="LINE",
-                    status="error",
-                    duration_ms=elapsed_ms(started_at),
-                    correlation_id=correlation_id,
-                    user_id=user_id,
-                    channel_id=chat_id,
-                    operation="reply_message",
-                    error=reply_err,
-                )
-                try:
-                    await asyncio.to_thread(
-                        line_bot_api.push_message,
-                        chat_id,
-                        line_messages,
-                    )
-                    log_event(
-                        "reply_sent",
-                        "line_webhook",
-                        platform="LINE",
-                        status="fallback_success",
-                        duration_ms=elapsed_ms(started_at),
-                        correlation_id=correlation_id,
-                        user_id=user_id,
-                        channel_id=chat_id,
-                        message_count=len(line_messages),
-                    )
-                    observation.degraded("delivery")
-                except Exception as push_error:
-                    observation.finish("error")
-                    log_event(
-                        "external_send_failure",
-                        "line_webhook",
-                        level="error",
-                        platform="LINE",
-                        status="error",
-                        duration_ms=elapsed_ms(started_at),
-                        correlation_id=correlation_id,
-                        user_id=user_id,
-                        channel_id=chat_id,
-                        operation="push_message_fallback",
-                        error=push_error,
-                    )
-                    return
+        delivered = await _reply_or_push_message(
+            reply_token,
+            chat_id,
+            line_messages,
+            user_id=user_id,
+            started_at=started_at,
+            observation=observation,
+        )
+        if not delivered:
+            observation.finish("error")
+            return
 
         observation.finish(
             agent_result.outcome,

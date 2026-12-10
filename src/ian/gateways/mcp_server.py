@@ -20,6 +20,7 @@
 
 from contextvars import ContextVar
 from collections.abc import Awaitable, Callable
+from datetime import datetime
 from functools import wraps
 import time
 from typing import Literal, ParamSpec, TypeVar
@@ -36,7 +37,6 @@ from ian.application.member_notifications import (
 )
 from ian.application.metrics import SOURCE_PLATFORMS
 from ian.config import (
-    DISCORD_LOG_CHANNEL_ID,
     MCP_HOST,
     MCP_PORT,
     STAFF_NOTIFICATION_CHANNEL_ID,
@@ -128,42 +128,6 @@ def _instrument_mcp_tool(
         return wrapper
 
     return decorator
-
-
-def initialize_dependencies() -> None:
-    """Initialize external data sources when the MCP server starts."""
-    try:
-        rag_service.initialize()
-    except Exception as e:
-        log_event(
-            "operation_failed",
-            "mcp_server",
-            level="error",
-            status="error",
-            operation="initialize_data_sources",
-            error=e,
-        )
-
-
-async def health_check(_request) -> JSONResponse:
-    """Report process liveness without probing dependencies."""
-    return JSONResponse({"status": "ok"})
-
-
-async def readiness_check(_request) -> JSONResponse:
-    """Report dependency readiness without exposing sensitive values."""
-    report = await health_service.readiness()
-    return JSONResponse(
-        report.as_dict(),
-        status_code=200 if report.ready else 503,
-    )
-
-
-def configure_health_routes() -> None:
-    mcp._custom_starlette_routes = [
-        Route("/health", health_check, methods=["GET"]),
-        Route("/ready", readiness_check, methods=["GET"]),
-    ]
 
 
 def _log_mcp_tool_failure(
@@ -294,11 +258,7 @@ async def notify_staff(
     """
     try:
         # 格式化通知訊息
-        from datetime import datetime, timezone, timedelta
-
-        tz_taipei = timezone(timedelta(hours=8))
-        timestamp = datetime.now(tz_taipei).strftime("%Y-%m-%d %H:%M:%S")
-
+        timestamp = datetime.now(TZ_TPE).strftime("%Y-%m-%d %H:%M:%S")
         notification = f"📢 **幹部通知** `{timestamp}`\n"
 
         if user_name:
@@ -353,6 +313,7 @@ async def bind_email(email: str, platform: str, account_id: str) -> str:
             return "請提供有效的 Email 地址（例如：yourname@gmail.com）"
 
         result = await member_service.bind_user_platform(email, platform, account_id)
+
         if not result.success:
             _mcp_tool_outcome.set("rejected")
         return result.message
@@ -391,6 +352,7 @@ async def update_subscribe(
         result = await member_service.update_user_subscription(
             platform, account_id, subscribe
         )
+
         if not result.success:
             _mcp_tool_outcome.set("rejected")
         return result.message
@@ -427,6 +389,7 @@ async def update_personal_prompt(
         result = await member_service.update_personal_prompt(
             platform, account_id, personal_prompt
         )
+
         if not result.success:
             _mcp_tool_outcome.set("rejected")
         return result.message
@@ -447,29 +410,23 @@ async def notify_members(
     account_id: str,
     event_id: int | None = None,
     note: str = "",
-    custom_message: str = "",
 ) -> str:
     """
-    幹部專用工具：依有效社員的 subscribe 設定發送 Discord、Facebook、LINE 通知。
+    幹部專用工具：依有效社員的 subscribe 設定發送 Discord、Facebook、LINE 活動通知。
 
     權限限制：系統會依 platform 與 account_id 從 ntuai.dev Users 查詢可信的
     admin／check-in-staff role，不採信呼叫方傳入的角色文字。
 
-    支援兩種通知模式：
-    A. 活動通知：提供 event_id，系統自動帶入完整活動資訊
-    B. 自訂通知：提供 custom_message，直接發送自訂訊息（不需要選活動）
-
     使用流程：
-    1. 若 event_id 和 custom_message 都未提供，工具會回傳即將舉辦的 3 場活動資訊供選擇
-    2. 幹部可選擇一場活動（提供 event_id），或直接提供 custom_message 發送自訂通知
-    3. note 為選填備註，活動通知模式下會附加在訊息最後
+    1. 若未提供 event_id，工具會回傳即將舉辦的 3 場活動資訊供選擇
+    2. 幹部可選擇一場活動（提供 event_id），系統自動帶入完整活動資訊發送通知
+    3. note 為選填備註，會附加在訊息最後
 
     Args:
         platform: 使用者所在的平台（Discord、FB、LINE）
         account_id: 使用者在該平台的帳號 ID，系統以此查詢可信的 staff role
         event_id: 要通知的活動 ID，留空則列出即將舉辦的活動
         note: 幹部附註訊息（選填），活動通知時附加在訊息最後
-        custom_message: 自訂通知訊息（選填），若提供則直接發送此訊息，不需選擇活動
     """
     try:
         if event_id is not None:
@@ -482,50 +439,11 @@ async def notify_members(
             delivery = result.delivery
             if delivery.failed_count:
                 _mcp_tool_outcome.set("failure")
+
             return (
                 f"通知已發送完成！\n\n"
                 f"活動: {result.event.title} (ID: {result.event.id})\n"
                 f"通知對象: {delivery.total_members} 位符合活動資格的有效社員\n"
-                f"Discord: {delivery.discord_ok} 成功, {delivery.discord_fail} 失敗\n"
-                f"Facebook: {delivery.fb_ok} 成功, {delivery.fb_fail} 失敗\n"
-                f"LINE: {delivery.line_ok} 成功, {delivery.line_fail} 失敗"
-            )
-
-        if custom_message and custom_message.strip():
-            log_event(
-                "job_started",
-                "mcp_server",
-                status="started",
-                job="notify_members",
-                notification_type="custom",
-            )
-            delivery = await member_notification_service.notify_custom(
-                platform,
-                account_id,
-                custom_message,
-            )
-            if delivery.failed_count:
-                _mcp_tool_outcome.set("failure")
-            await operational_notifier.send_channel(
-                DISCORD_LOG_CHANNEL_ID,
-                f"```\n[STAFF NOTIFY] Custom message\n"
-                f"Discord: {delivery.discord_ok}/{delivery.discord_ok + delivery.discord_fail}\n"
-                f"Facebook: {delivery.fb_ok}/{delivery.fb_ok + delivery.fb_fail}\n"
-                f"LINE: {delivery.line_ok}/{delivery.line_ok + delivery.line_fail}\n```",
-            )
-            log_event(
-                "job_completed",
-                "mcp_server",
-                status=delivery.status,
-                job="notify_members",
-                notification_type="custom",
-                recipient_count=delivery.total_members,
-                sent_count=delivery.sent_count,
-                failed_count=delivery.failed_count,
-            )
-            return (
-                f"自訂通知已發送完成！\n\n"
-                f"通知對象: {delivery.total_members} 位已綁定帳號的有效社員\n"
                 f"Discord: {delivery.discord_ok} 成功, {delivery.discord_fail} 失敗\n"
                 f"Facebook: {delivery.fb_ok} 成功, {delivery.fb_fail} 失敗\n"
                 f"LINE: {delivery.line_ok} 成功, {delivery.line_fail} 失敗"
@@ -552,7 +470,7 @@ async def notify_members(
         return "社員通知服務暫時無法使用，請稍後再試。"
 
     if not upcoming:
-        return "目前沒有即將舉辦的活動。你也可以直接提供自訂訊息來通知社員。"
+        return "目前沒有即將舉辦的活動。"
 
     lines = ["以下是即將舉辦的活動，請選擇要通知社員的活動：\n"]
     for event in upcoming:
@@ -562,17 +480,43 @@ async def notify_members(
             details.append(f"地點: {event.location}")
         lines.append("\n".join(details))
 
-    lines.append("\n請提供活動 ID，或直接提供自訂訊息來通知社員。")
+    lines.append("\n請提供活動 ID 來通知社員。")
     return "\n\n".join(lines)
 
+
+def configure_health_routes() -> None:
+    async def health_check(_request) -> JSONResponse:
+        return JSONResponse({"status": "ok"})
+
+    async def readiness_check(_request) -> JSONResponse:
+        report = await health_service.readiness()
+        return JSONResponse(
+            report.as_dict(),
+            status_code=200 if report.ready else 503,
+        )
+
+    mcp._custom_starlette_routes = [
+        Route("/health", health_check, methods=["GET"]),
+        Route("/ready", readiness_check, methods=["GET"]),
+    ]
 
 def run_mcp_server(
     host: str = "0.0.0.0",
     port: int = 5191,
 ) -> None:
-    initialize_dependencies()
+    # Initialize Dependencies
+    try:
+        rag_service.initialize()
+    except Exception as e:
+        log_event(
+            "operation_failed",
+            "mcp_server",
+            level="error",
+            status="error",
+            operation="initialize_data_sources",
+            error=e,
+        )
 
-    # Stateless Streamable HTTP avoids the legacy SSE session-writer leak.
     import uvicorn
 
     configure_health_routes()
