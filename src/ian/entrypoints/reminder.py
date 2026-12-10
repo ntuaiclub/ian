@@ -84,6 +84,14 @@ async def _report_job_failure(
     stage: str,
     error: Exception,
 ) -> None:
+    error_chain: list[str] = []
+    cause: BaseException | None = error
+    seen: set[int] = set()
+    while cause is not None and id(cause) not in seen:
+        seen.add(id(cause))
+        error_chain.append(type(cause).__name__)
+        cause = cause.__cause__
+
     log_event(
         "job_failed",
         "reminder_runner",
@@ -94,9 +102,12 @@ async def _report_job_failure(
         stage=stage,
         target_date=target_date,
         error=error,
+        error_chain=error_chain,
     )
     await _send_operational_log(
-        f"```\n[REMINDER] {_FAILURE_NOTIFICATIONS[stage]}\n```"
+        f"```\n[REMINDER] {_FAILURE_NOTIFICATIONS[stage]}\n"
+        f"Target date: {target_date}\n"
+        f"Cause: {' -> '.join(error_chain)}\n```"
     )
 
 

@@ -26,6 +26,8 @@ import pytest
 
 from ian.application.notifications import DeliveryReport
 from ian.application.reminders import ReminderLoadError, ReminderRunResult
+from ian.infrastructure.payload_mcp.client import PayloadMcpSchemaError
+from ian.infrastructure.payload_mcp.event_repository import EventSchemaError
 import ian.entrypoints.reminder as reminder
 
 
@@ -91,7 +93,7 @@ async def test_sync_entrypoint_rejects_running_loop_before_creating_coroutine(
 
 
 @pytest.mark.parametrize("stage", ["load_events", "load_members"])
-def test_run_once_reports_dependency_failure(monkeypatch, stage):
+def test_run_once_reports_dependency_failure(monkeypatch, capsys, stage):
     logs = []
 
     async def fail(*_args, **_kwargs):
@@ -107,7 +109,47 @@ def test_run_once_reports_dependency_failure(monkeypatch, stage):
     reminder.run_once(target_date=TARGET_DATE)
 
     expected = reminder._FAILURE_NOTIFICATIONS[stage]
-    assert logs == [f"```\n[REMINDER] {expected}\n```"]
+    assert logs == [
+        f"```\n[REMINDER] {expected}\n"
+        f"Target date: {TARGET_DATE}\n"
+        "Cause: ReminderLoadError -> RuntimeError\n```"
+    ]
+    failed = json.loads(capsys.readouterr().err.splitlines()[-1])
+    assert failed["error_chain"] == ["ReminderLoadError", "RuntimeError"]
+    assert "unavailable" not in logs[0]
+
+
+def test_run_once_preserves_nested_dependency_error_types_without_details(
+    monkeypatch, capsys
+):
+    async def fail(*_args, **_kwargs):
+        try:
+            raise PayloadMcpSchemaError("private response data")
+        except PayloadMcpSchemaError as cause:
+            try:
+                raise EventSchemaError("private response data") from cause
+            except EventSchemaError as error:
+                raise ReminderLoadError("load_events", error) from error
+
+    logs = []
+
+    async def send_log(message):
+        logs.append(message)
+
+    monkeypatch.setattr(reminder.reminder_service, "run", fail)
+    monkeypatch.setattr(reminder.operational_notifier, "send_log", send_log)
+
+    reminder.run_once(target_date=TARGET_DATE)
+
+    captured = capsys.readouterr().err
+    failed = json.loads(captured.splitlines()[-1])
+    assert failed["error_chain"] == [
+        "ReminderLoadError",
+        "EventSchemaError",
+        "PayloadMcpSchemaError",
+    ]
+    assert " -> ".join(failed["error_chain"]) in logs[0]
+    assert "private response data" not in captured + logs[0]
 
 
 def test_run_once_maps_dry_run_result(monkeypatch, capsys):
