@@ -44,54 +44,6 @@ def _run(coro):
     return asyncio.run(coro)
 
 
-def test_initialize_dependencies_delegates_to_rag_service(monkeypatch):
-    calls = []
-    monkeypatch.setattr(
-        mcp_server.rag_service,
-        "initialize",
-        lambda: calls.append(True) or True,
-    )
-
-    mcp_server.initialize_dependencies()
-
-    assert calls == [True]
-
-
-def test_health_check_reports_liveness_without_readiness_probe(monkeypatch):
-    monkeypatch.setattr(
-        mcp_server.health_service,
-        "readiness",
-        lambda: (_ for _ in ()).throw(AssertionError("must not probe")),
-    )
-
-    response = _run(mcp_server.health_check(None))
-
-    assert response.status_code == 200
-    assert json.loads(bytes(response.body)) == {"status": "ok"}
-
-
-@pytest.mark.parametrize(
-    ("ready", "status_code"),
-    [(True, 200), (False, 503)],
-)
-def test_readiness_check_uses_aggregate_status(monkeypatch, ready, status_code):
-    report = ReadinessReport(
-        (ReadinessCheck("rag", ready=ready, reason=None if ready else "failed"),)
-    )
-
-    async def readiness():
-        return report
-
-    monkeypatch.setattr(mcp_server.health_service, "readiness", readiness)
-
-    response = _run(mcp_server.readiness_check(None))
-
-    assert response.status_code == status_code
-    assert json.loads(bytes(response.body))["status"] == (
-        "ready" if ready else "not_ready"
-    )
-
-
 def test_mcp_configures_liveness_and_readiness_routes():
     mcp_server.configure_health_routes()
 
@@ -340,9 +292,9 @@ def test_qa_retriever_formats_application_results(monkeypatch):
 
 
 def test_mcp_exposes_supported_tool_set():
-    tool_names = {tool.name for tool in _run(mcp_server.mcp.list_tools())}
+    tools = {tool.name: tool for tool in _run(mcp_server.mcp.list_tools())}
 
-    assert tool_names == {
+    assert set(tools) == {
         "event_retriever",
         "qa_retreviler",
         "notify_staff",
@@ -350,6 +302,9 @@ def test_mcp_exposes_supported_tool_set():
         "bind_email",
         "update_subscribe",
         "update_personal_prompt",
+    }
+    assert set(tools["notify_members"].inputSchema["properties"]) == {
+        "platform", "account_id", "event_id", "note",
     }
 
 
@@ -459,51 +414,6 @@ def _event(event_id=42, *, tier=0):
     )
 
 
-def test_notify_members_sends_custom_notification(monkeypatch):
-    delivery = DeliveryReport(total_members=2, discord_ok=1, discord_fail=1)
-    logs = []
-    metric_records = []
-
-    async def notify_custom(platform, account_id, message):
-        assert (platform, account_id) == ("Discord", "account-1")
-        assert message == "  Custom alert  "
-        return delivery
-
-    monkeypatch.setattr(
-        mcp_server.member_notification_service,
-        "notify_custom",
-        notify_custom,
-    )
-
-    async def send_channel(channel, message):
-        logs.append((channel, message))
-        return True
-
-    monkeypatch.setattr(
-        mcp_server.operational_notifier,
-        "send_channel",
-        send_channel,
-    )
-    monkeypatch.setattr(
-        mcp_server.metrics_service,
-        "record_mcp_tool",
-        lambda tool, outcome, duration, *, platform: metric_records.append((tool, outcome)),
-    )
-
-    result = _run(
-        mcp_server.notify_members(
-            "Discord",
-            "account-1",
-            custom_message="  Custom alert  ",
-        )
-    )
-
-    assert "通知對象: 2" in result
-    assert "Discord: 1 成功, 1 失敗" in result
-    assert len(logs) == 1
-    assert metric_records == [("notify_members", "failure")]
-
-
 def test_notify_members_reports_missing_event_without_sending(monkeypatch):
     async def notify_event(*_args, **_kwargs):
         raise EventNotFoundError(42)
@@ -551,9 +461,10 @@ def test_notify_members_sends_formatted_event_notification(monkeypatch):
     assert "Discord: 1 成功, 0 失敗" in result
 
 
-def test_notify_members_lists_upcoming_events_with_ids(monkeypatch):
+@pytest.mark.parametrize("has_events", [True, False])
+def test_notify_members_lists_upcoming_events_with_ids(monkeypatch, has_events):
     async def list_upcoming(*_args, **_kwargs):
-        return [_event()]
+        return [_event()] if has_events else []
 
     monkeypatch.setattr(
         mcp_server.member_notification_service,
@@ -563,14 +474,18 @@ def test_notify_members_lists_upcoming_events_with_ids(monkeypatch):
 
     result = _run(mcp_server.notify_members("Discord", "account-1"))
 
-    assert "ID 42: Agent Evaluation" in result
-    assert "日期: 2026-08-01 19:00" in result
-    assert "地點: 新生" in result
+    if has_events:
+        assert "ID 42: Agent Evaluation" in result
+        assert "日期: 2026-08-01 19:00" in result
+        assert "地點: 新生" in result
+        assert result.endswith("請提供活動 ID 來通知社員。")
+    else:
+        assert result == "目前沒有即將舉辦的活動。"
 
 
 def test_mcp_runner_starts_streamable_http_server(monkeypatch, capsys):
     calls = []
-    monkeypatch.setattr(mcp_server, "initialize_dependencies", lambda: None)
+    monkeypatch.setattr(mcp_server.rag_service, "initialize", lambda: True)
     monkeypatch.setattr(
         mcp_server.mcp,
         "streamable_http_app",

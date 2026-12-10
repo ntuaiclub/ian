@@ -128,6 +128,8 @@ def _stub_line_task(monkeypatch, agent_result, *, history_outcome=True):
     replies = []
     history = []
 
+    monkeypatch.setattr(line_webhook.requests, "post", lambda *_args, **_kwargs: None)
+
     async def fake_agent(_request):
         return agent_result
 
@@ -157,6 +159,34 @@ def _stub_line_task(monkeypatch, agent_result, *, history_outcome=True):
         ),
     )
     return replies, history
+
+
+def test_process_line_message_task_continues_when_loading_indicator_fails(
+    monkeypatch, capsys,
+):
+    replies, history = _stub_line_task(
+        monkeypatch, AgentResult(text="answer", should_reply=True),
+    )
+
+    def fail_loading(*_args, **_kwargs):
+        raise line_webhook.requests.exceptions.RequestException("private loading detail")
+
+    monkeypatch.setattr(line_webhook.requests, "post", fail_loading)
+
+    asyncio.run(
+        line_webhook.process_line_message_task(
+            "reply-token", "user-1", "hello", "chat-1", "1on1",
+        )
+    )
+
+    assert len(replies) == 1
+    assert len(history) == 1
+    entries = [json.loads(line) for line in capsys.readouterr().err.splitlines()]
+    assert [entry["event"] for entry in entries] == [
+        "external_send_failure", "agent_invoked", "reply_sent",
+    ]
+    assert entries[0]["operation"] == "loading_indicator"
+    assert "private loading detail" not in json.dumps(entries)
 
 
 @pytest.mark.parametrize(
@@ -266,6 +296,12 @@ def test_process_line_message_task_falls_back_to_push_message(
         monkeypatch,
         AgentResult(text="private agent reply", should_reply=True),
     )
+    issues = []
+    monkeypatch.setattr(
+        line_webhook.metrics_service,
+        "record_gateway_issue",
+        lambda platform, stage, outcome: issues.append((platform, stage, outcome)),
+    )
     monkeypatch.setattr(
         line_webhook.line_bot_api,
         "reply_message",
@@ -293,6 +329,7 @@ def test_process_line_message_task_falls_back_to_push_message(
     assert entries[-2]["error_type"] == "RuntimeError"
     assert entries[-1]["event"] == "reply_sent"
     assert entries[-1]["status"] == "fallback_success"
+    assert issues == [("line", "delivery", "degraded")]
     for sensitive in (
         "reply-token",
         "user-1",
@@ -310,6 +347,12 @@ def test_process_line_message_task_logs_push_fallback_failure_without_private_da
     _replies, history = _stub_line_task(
         monkeypatch,
         AgentResult(text="private agent reply", should_reply=True),
+    )
+    outcomes = []
+    monkeypatch.setattr(
+        line_webhook.metrics_service,
+        "record_gateway_message",
+        lambda platform, outcome: outcomes.append((platform, outcome)),
     )
     monkeypatch.setattr(
         line_webhook.line_bot_api,
@@ -329,6 +372,7 @@ def test_process_line_message_task_logs_push_fallback_failure_without_private_da
     )
 
     assert history == []
+    assert outcomes == [("line", "error")]
     entries = [json.loads(line) for line in capsys.readouterr().err.splitlines()]
     assert entries[-1]["event"] == "external_send_failure"
     assert entries[-1]["operation"] == "push_message_fallback"

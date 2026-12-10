@@ -148,32 +148,3 @@ async def test_event_notification_filters_recipients_by_tier_and_appends_note():
     assert sender.calls[0][1] == "Agent Evaluation\n\n附註：reminder"
     assert result.delivery.total_members == 1
     assert result.delivery.discord_ok == 1
-
-
-@pytest.mark.asyncio
-async def test_custom_notification_aggregates_delivery():
-    sender = SenderStub([True, False])
-    service = MemberNotificationService(
-        EventsStub(),
-        MembersStub(
-            [
-                recipient(1, MemberTier.LECTURE_EXPLORATION),
-                recipient(2, MemberTier.HANDS_ON),
-            ]
-        ),
-        sender,
-    )
-
-    report = await service.notify_custom(
-        "Discord",
-        "account-1",
-        "  Custom alert  ",
-    )
-
-    assert [message for _target, message in sender.calls] == [
-        "NTUAI 通知\n\nCustom alert",
-        "NTUAI 通知\n\nCustom alert",
-    ]
-    assert report.discord_ok == 1
-    assert report.discord_fail == 1
-    assert report.status == "partial_failure"
