@@ -19,6 +19,7 @@
 #
 
 import asyncio
+from contextlib import asynccontextmanager
 import json
 import time
 from types import SimpleNamespace
@@ -70,35 +71,36 @@ def authenticated_caller(monkeypatch):
         current_caller.reset(token)
 
 
+@pytest.fixture
+def mcp_client():
+    @asynccontextmanager
+    async def connect(*, auth=None, headers=None):
+        app = mcp_server.create_mcp_app()
+        async with app.router.lifespan_context(app):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app),
+                base_url="http://test",
+                auth=auth,
+                headers=headers,
+            ) as client:
+                yield client
+
+    return connect
+
+
 def _run(coro):
     return asyncio.run(coro)
 
 
-def test_mcp_configures_liveness_and_readiness_routes():
-    mcp_server.configure_health_routes()
-
-    assert [route.path for route in mcp_server.mcp._custom_starlette_routes] == [
-        "/health",
-        "/ready",
-    ]
-
-
-def test_mcp_asgi_app_serves_health_routes(monkeypatch):
+def test_mcp_asgi_app_serves_health_routes(monkeypatch, mcp_client):
     report = ReadinessReport((ReadinessCheck("rag", ready=False),))
 
     async def readiness_report():
         return report
 
     monkeypatch.setattr(mcp_server.health_service, "readiness", readiness_report)
-    mcp_server.configure_health_routes()
-    app = mcp_server.create_mcp_app()
-
     async def request_routes():
-        transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(
-            transport=transport,
-            base_url="http://test",
-        ) as client:
+        async with mcp_client() as client:
             return await client.get("/health"), await client.get("/ready")
 
     health_response, readiness_response = _run(request_routes())
@@ -363,7 +365,7 @@ def test_mcp_exposes_supported_tool_set():
     ],
 )
 def test_mcp_http_rejects_invalid_credentials_before_services(
-    monkeypatch, capsys, authenticated_caller, failure,
+    monkeypatch, capsys, authenticated_caller, mcp_client, failure,
 ):
     subscription = AsyncMock()
     monkeypatch.setattr(
@@ -402,23 +404,18 @@ def test_mcp_http_rejects_invalid_credentials_before_services(
     token = jwt.encode(claims, key, algorithm=algorithm)
     if failure == "tampered":
         token = token.rsplit(".", 1)[0] + "." + original_signature
-    app = mcp_server.create_mcp_app()
-
     async def run():
-        async with app.router.lifespan_context(app):
-            async with httpx.AsyncClient(
-                transport=httpx.ASGITransport(app=app), base_url="http://test",
-            ) as client:
-                response = await client.post(
-                    "/mcp",
-                    headers={} if failure == "missing" else {"Authorization": f"Bearer {token}"},
-                    json={
-                        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                        "params": {"name": "update_subscribe", "arguments": {"subscribe": "discord"}},
-                    },
-                )
-                assert response.status_code == 401
-                assert response.headers["WWW-Authenticate"] == "Bearer"
+        async with mcp_client() as client:
+            response = await client.post(
+                "/mcp",
+                headers={} if failure == "missing" else {"Authorization": f"Bearer {token}"},
+                json={
+                    "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                    "params": {"name": "update_subscribe", "arguments": {"subscribe": "discord"}},
+                },
+            )
+            assert response.status_code == 401
+            assert response.headers["WWW-Authenticate"] == "Bearer"
 
     _run(run())
     subscription.assert_not_called()
@@ -430,33 +427,29 @@ def test_mcp_http_rejects_invalid_credentials_before_services(
     assert "forged-staff" not in output
 
 
-def test_discovery_credential_cannot_execute_tools(monkeypatch, authenticated_caller):
+def test_discovery_credential_cannot_execute_tools(
+    monkeypatch, authenticated_caller, mcp_client,
+):
     search = AsyncMock()
     monkeypatch.setattr(mcp_server.rag_service, "search", search)
-    app = mcp_server.create_mcp_app()
-
     async def run():
-        async with app.router.lifespan_context(app):
-            async with httpx.AsyncClient(
-                transport=httpx.ASGITransport(app=app), base_url="http://test",
-                headers={
-                    "Authorization": f"Bearer {issue_mcp_token(TEST_SECRET, None)}",
-                    "Accept": "application/json, text/event-stream",
-                },
-            ) as client:
-                for method, params in (
-                    ("tools/list", {}),
-                    ("tools/call", {"name": "qa_retreviler", "arguments": {"query": "test"}}),
-                ):
-                    response = await client.post("/mcp", json={
-                        "jsonrpc": "2.0", "id": 1, "method": method, "params": params,
-                    })
-                    assert response.status_code == 200
-                    if method == "tools/call":
-                        assert '"isError":true' in response.text
-                        assert "authenticated platform caller" in response.text
-                    else:
-                        assert "qa_retreviler" in response.text
+        async with mcp_client(headers={
+            "Authorization": f"Bearer {issue_mcp_token(TEST_SECRET, None)}",
+            "Accept": "application/json, text/event-stream",
+        }) as client:
+            for method, params in (
+                ("tools/list", {}),
+                ("tools/call", {"name": "qa_retreviler", "arguments": {"query": "test"}}),
+            ):
+                response = await client.post("/mcp", json={
+                    "jsonrpc": "2.0", "id": 1, "method": method, "params": params,
+                })
+                assert response.status_code == 200
+                if method == "tools/call":
+                    assert '"isError":true' in response.text
+                    assert "authenticated platform caller" in response.text
+                else:
+                    assert "qa_retreviler" in response.text
         assert current_caller.get() == authenticated_caller
 
     _run(run())
@@ -521,40 +514,43 @@ def test_agent_mcp_client_discovers_then_executes_for_current_caller(monkeypatch
     ]
 
 
-def test_staff_tool_checks_authenticated_caller_not_forged_arguments(monkeypatch):
+@pytest.mark.parametrize("event_id", [None, 42])
+def test_staff_tool_checks_authenticated_caller_not_forged_arguments(
+    monkeypatch, mcp_client, event_id,
+):
     staff = AsyncMock(return_value=False)
     load_event = AsyncMock()
+    list_events = AsyncMock()
     monkeypatch.setattr(mcp_server.member_notification_service.members, "is_staff", staff)
     monkeypatch.setattr(
         mcp_server.member_notification_service.events, "get_published_event_for_staff", load_event,
     )
-    app = mcp_server.create_mcp_app()
+    monkeypatch.setattr(
+        mcp_server.member_notification_service.events, "list_upcoming_events", list_events,
+    )
 
     async def run():
-        async with app.router.lifespan_context(app):
-            async with httpx.AsyncClient(
-                transport=httpx.ASGITransport(app=app), base_url="http://test",
-                auth=McpCallerAuth(TEST_SECRET),
-            ) as client:
-                response = await client.post(
-                    "/mcp",
-                    headers={"Accept": "application/json, text/event-stream"},
-                    json={
-                        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                        "params": {
-                            "name": "notify_members",
-                            "arguments": {
-                                "platform": "LINE", "account_id": "forged-staff", "event_id": 42,
-                            },
+        async with mcp_client(auth=McpCallerAuth(TEST_SECRET)) as client:
+            response = await client.post(
+                "/mcp",
+                headers={"Accept": "application/json, text/event-stream"},
+                json={
+                    "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                    "params": {
+                        "name": "notify_members",
+                        "arguments": {
+                            "platform": "LINE", "account_id": "forged-staff", "event_id": event_id,
                         },
                     },
-                )
-                assert response.status_code == 200
-                assert "此功能僅限已驗證的幹部使用" in response.text
+                },
+            )
+            assert response.status_code == 200
+            assert "此功能僅限已驗證的幹部使用" in response.text
 
     _run(run())
     staff.assert_awaited_once_with("Discord", "account-1")
     load_event.assert_not_called()
+    list_events.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -716,21 +712,6 @@ def test_member_tool_wrappers_return_messages_and_handle_exceptions(
     assert isinstance(events[0]["error"], RuntimeError)
     assert events[-1]["event"] == "tool_completed"
     assert events[-1]["status"] == "failure"
-
-
-def test_notify_members_rejects_non_staff_before_loading_data(monkeypatch):
-    async def reject(*_args, **_kwargs):
-        raise mcp_server.StaffPermissionError
-
-    monkeypatch.setattr(
-        mcp_server.member_notification_service,
-        "list_upcoming",
-        reject,
-    )
-
-    result = _run(mcp_server.notify_members())
-
-    assert "此功能僅限已驗證的幹部使用" in result
 
 
 def _event(event_id=42, *, tier=0):
