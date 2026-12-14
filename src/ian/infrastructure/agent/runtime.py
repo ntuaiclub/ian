@@ -167,11 +167,11 @@ async def run_agentic_workflow():
 
     # Configure the primary model and its fallback for all session agents.
     primary_llm = ChatGoogleGenerativeAI(
-        model="gemini-3-flash-preview",
+        model="gemini-3.8-flash",
         google_api_key=google_api_key,
     )
     fallback_llm = ChatGoogleGenerativeAI(
-        model="gemini-3.1-flash-lite-preview",
+        model="gemini-3.5-flash-lite",
         google_api_key=google_api_key,
     )
     llm = primary_llm.with_fallbacks([fallback_llm])
