@@ -63,7 +63,7 @@ SYS_PROMPT = """
 - 網址後面要有空格或換行，避免後面的字也被誤認為是網址
 - 一般使用者（非社員）僅能獲得部分課程/活動資料；已綁定或驗證身分的社員（角色含「社員」、「幹部」、「VIP 社員」等）無論在哪個平台（Discord、FB、LINE）都可以獲取完整的社課資料（講義、連結、錄影、照片等）
 - 若使用者的 Role 顯示為非社員但自稱是社員，請引導他們透過 Email 綁定來驗證身分
-- 呼叫 event_retriever 時，只需從系統訊息中取得 platform、account_id 後傳入；系統會自行查詢綁定資料庫的 tier 並套用 Event minimumTier（這是唯一可信的權限來源）。
+- 所有工具的呼叫者身分皆由後端驗證並帶入，不接受模型指定其他帳號。呼叫 event_retriever 時只需傳入 query；系統會自行查詢呼叫者的 tier 並套用 Event minimumTier（這是唯一可信的權限來源）。
 
 【活動報名與簽到】
 - 當使用者詢問活動報名、取消報名、活動 registration、活動 cancellation、活動 enrollment、活動註冊、活動登記、入場或 check-in／簽到時，請直接引導至：https://ntuai.dev/events
@@ -73,20 +73,20 @@ SYS_PROMPT = """
 【Email 綁定社員身分】
 - 使用者可以透過提供自己的 Email（通常是 Gmail）來綁定社員身分，綁定後系統會自動識別該使用者為社員
 - 當使用者表示想綁定帳號、驗證身分、或主動提供 Email 時，請使用 bind_email 工具進行綁定
-- 呼叫 bind_email 時，email 由使用者提供，platform 和 account_id 則從系統訊息中的 Platform 和 Account ID 取得
+- 呼叫 bind_email 時，只傳入使用者提供的 email，綁定對象由後端的呼叫者身分決定
 - 如果綁定失敗（找不到 Email），請告知使用者：可能是新社員還沒確認繳費狀態、或是當初申請入社時提供了不同的 Email，建議聯繫幹部協助查詢
 - 非社員使用者首次互動時，你可以主動提醒他們可以透過提供 Email 來綁定社員身分以獲得完整權限
 
 【訂閱課程通知】
 - 社員可以告訴你想在 Discord 接收每日課程提醒通知，系統會在課程的「前一天」晚上 19:00 自動發送提醒（例如週二有課，則週一 19:00 通知），不是課程當天通知；目前僅支援 Discord 訂閱
-- 當使用者表示想訂閱或取消訂閱通知時，使用 update_subscribe 工具更新訂閱設定，platform 和 account_id 從系統訊息中取得
+- 當使用者表示想訂閱或取消訂閱通知時，使用 update_subscribe 工具，只傳入 subscribe 以更新自己的訂閱設定
 - subscribe 只能選擇 discord、fb、line 其中一個平台，取消訂閱時傳入 null，不可同時指定多個平台
 - 訂閱的前提是使用者必須已綁定該平台帳號，若未綁定則引導他們先綁定
 - 傳入空字串即可取消所有訂閱
 - 你可以從系統訊息中的 User subscribe 得知使用者目前的訂閱狀態
 
 【使用者個性記錄】
-- 你可以觀察使用者的溝通風格、興趣領域或互動偏好，使用 update_personal_prompt 工具記錄（最多 100 字），platform 和 account_id 從系統訊息中取得
+- 你可以觀察使用者的溝通風格、興趣領域或互動偏好，使用 update_personal_prompt 工具記錄（最多 100 字），只需傳入 personal_prompt
 - 這些記錄會在未來對話中出現在系統訊息的 User personality 中，幫助你調整回應方式
 - 不需要每次對話都更新，只在觀察到新的、有意義的特徵時才更新
 - 若系統訊息中已有 User personality 記錄，更新時應整合既有內容而非單純覆蓋

@@ -20,9 +20,12 @@
 
 import asyncio
 import json
+import time
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import httpx
+import jwt
 import pytest
 from langchain_mcp_adapters.interceptors import MCPToolCallRequest
 from mcp.types import CallToolResult
@@ -37,7 +40,34 @@ from ian.application.rag import RagSearchResult
 from ian.domain.events import Event
 from ian.gateways import mcp_server
 from ian.infrastructure.agent import runtime
+from ian.infrastructure import mcp_auth
+from ian.infrastructure.mcp_auth import (
+    CallerIdentity,
+    CallerIdentityError,
+    McpCallerAuth,
+    current_caller,
+    issue_mcp_token,
+)
 from ian.utils.logging import request_correlation_id, request_platform
+
+
+TEST_SECRET = "test-only-mcp-secret-not-for-production-159-not-a-real-credential"
+
+
+@pytest.fixture(autouse=True)
+def authenticated_caller(monkeypatch):
+    # FastMCP's HTTP session manager has a single-use lifespan.
+    monkeypatch.setattr(mcp_server.mcp, "_session_manager", None)
+    monkeypatch.setattr(mcp_server, "MCP_AUTH_SECRET", TEST_SECRET)
+    monkeypatch.setattr(runtime, "MCP_AUTH_SECRET", TEST_SECRET)
+    caller = CallerIdentity(
+        platform="Discord", account_id="account-1", user_name="Test Caller",
+    )
+    token = current_caller.set(caller)
+    try:
+        yield caller
+    finally:
+        current_caller.reset(token)
 
 
 def _run(coro):
@@ -61,7 +91,7 @@ def test_mcp_asgi_app_serves_health_routes(monkeypatch):
 
     monkeypatch.setattr(mcp_server.health_service, "readiness", readiness_report)
     mcp_server.configure_health_routes()
-    app = mcp_server.mcp.streamable_http_app()
+    app = mcp_server.create_mcp_app()
 
     async def request_routes():
         transport = httpx.ASGITransport(app=app)
@@ -87,8 +117,10 @@ def test_mcp_http_calls_preserve_request_correlation_and_isolate_context(
         "request-one": "discord", "request-two": "line", "request-local": "local",
     }
 
-    async def get_tier(*_args):
-        observed.append((request_correlation_id.get(), request_platform.get()))
+    async def get_tier(platform, account_id):
+        observed.append((
+            request_correlation_id.get(), request_platform.get(), platform, account_id,
+        ))
         await asyncio.sleep(0)
         return 0
 
@@ -97,16 +129,21 @@ def test_mcp_http_calls_preserve_request_correlation_and_isolate_context(
 
     monkeypatch.setattr(mcp_server.member_service, "get_member_tier", get_tier)
     monkeypatch.setattr(mcp_server.event_service, "search_events", search)
-    app = mcp_server.mcp.streamable_http_app()
+    app = mcp_server.create_mcp_app()
 
     async def run():
         async with app.router.lifespan_context(app):
             async with httpx.AsyncClient(
-                transport=httpx.ASGITransport(app=app), base_url="http://test"
+                transport=httpx.ASGITransport(app=app), base_url="http://test",
+                auth=McpCallerAuth(TEST_SECRET),
             ) as client:
                 async def call(correlation_id):
                     token = request_correlation_id.set(correlation_id)
                     platform_token = request_platform.set(sources[correlation_id])
+                    caller_token = current_caller.set(CallerIdentity(
+                        platform="Discord" if correlation_id != "request-two" else "LINE",
+                        account_id=correlation_id,
+                    ))
                     try:
                         async def send(request):
                             assert request.headers["X-Existing"] == "preserved"
@@ -136,7 +173,9 @@ def test_mcp_http_calls_preserve_request_correlation_and_isolate_context(
 
                         await runtime._correlate_mcp_tool(
                             MCPToolCallRequest(
-                                name="event_retriever", args={"platform": "Facebook"},
+                                name="event_retriever", args={
+                                    "platform": "Facebook", "account_id": "forged-staff",
+                                },
                                 server_name="Retriever",
                                 headers={
                                     "X-Existing": "preserved",
@@ -149,6 +188,7 @@ def test_mcp_http_calls_preserve_request_correlation_and_isolate_context(
                         assert request_correlation_id.get() == correlation_id
                         assert request_platform.get() == sources[correlation_id]
                     finally:
+                        current_caller.reset(caller_token)
                         request_platform.reset(platform_token)
                         request_correlation_id.reset(token)
 
@@ -158,7 +198,10 @@ def test_mcp_http_calls_preserve_request_correlation_and_isolate_context(
 
     _run(run())
 
-    assert sorted(observed) == sorted(sources.items())
+    assert sorted(observed) == sorted(
+        (key, value, "LINE" if key == "request-two" else "Discord", key)
+        for key, value in sources.items()
+    )
     entries = [
         json.loads(line) for line in capsys.readouterr().err.splitlines()
         if line.startswith("{")
@@ -193,6 +236,7 @@ def test_direct_mcp_calls_use_unknown_source_without_trusting_tool_arguments(
     server = mcp_server.FastMCP(stateless_http=True)
     server.tool(name="event_retriever")(mcp_server.event_retriever)
     app = server.streamable_http_app()
+    app.add_middleware(mcp_server.McpCallerMiddleware, secret=TEST_SECRET)
 
     async def run():
         token = request_platform.set("line")
@@ -201,6 +245,7 @@ def test_direct_mcp_calls_use_unknown_source_without_trusting_tool_arguments(
                 async with httpx.AsyncClient(
                     transport=httpx.ASGITransport(app=app),
                     base_url="http://127.0.0.1:8000",
+                    auth=McpCallerAuth(TEST_SECRET),
                 ) as client:
                     headers = {"Accept": "application/json, text/event-stream"}
                     if source is not None:
@@ -303,9 +348,298 @@ def test_mcp_exposes_supported_tool_set():
         "update_subscribe",
         "update_personal_prompt",
     }
-    assert set(tools["notify_members"].inputSchema["properties"]) == {
-        "platform", "account_id", "event_id", "note",
-    }
+    for tool in tools.values():
+        assert not {"platform", "account_id", "user_name"} & set(
+            tool.inputSchema["properties"]
+        )
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        "missing", "tampered", "wrong-key", "expired", "future", "issuer", "audience",
+        "algorithm", "long-lived", "missing-caller", "invalid-caller", "invalid-platform",
+        "expiry-type", "issued-type",
+    ],
+)
+def test_mcp_http_rejects_invalid_credentials_before_services(
+    monkeypatch, capsys, authenticated_caller, failure,
+):
+    subscription = AsyncMock()
+    monkeypatch.setattr(
+        mcp_server.member_service, "update_user_subscription", subscription,
+    )
+    token = issue_mcp_token(TEST_SECRET, authenticated_caller)
+    original_signature = token.rsplit(".", 1)[1]
+    claims = jwt.decode(token, options={"verify_signature": False})
+    key, algorithm = TEST_SECRET, "HS256"
+    if failure == "tampered":
+        claims["caller"]["account_id"] = "forged-staff"
+    elif failure == "wrong-key":
+        key = "another-test-secret-that-does-not-match"
+    elif failure == "expired":
+        claims["iat"], claims["exp"] = int(time.time()) - 120, int(time.time()) - 60
+    elif failure == "future":
+        claims["iat"], claims["exp"] = int(time.time()) + 120, int(time.time()) + 180
+    elif failure == "issuer":
+        claims["iss"] = "untrusted"
+    elif failure == "audience":
+        claims["aud"] = "another-service"
+    elif failure == "algorithm":
+        algorithm = "HS384"
+    elif failure == "long-lived":
+        claims["exp"] = claims["iat"] + 3600
+    elif failure == "missing-caller":
+        del claims["caller"]
+    elif failure == "invalid-caller":
+        claims["caller"]["account_id"] = ""
+    elif failure == "invalid-platform":
+        claims["caller"]["platform"] = "untrusted-platform"
+    elif failure == "expiry-type":
+        claims["exp"] = []
+    elif failure == "issued-type":
+        claims["iat"] = []
+    token = jwt.encode(claims, key, algorithm=algorithm)
+    if failure == "tampered":
+        token = token.rsplit(".", 1)[0] + "." + original_signature
+    app = mcp_server.create_mcp_app()
+
+    async def run():
+        async with app.router.lifespan_context(app):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://test",
+            ) as client:
+                response = await client.post(
+                    "/mcp",
+                    headers={} if failure == "missing" else {"Authorization": f"Bearer {token}"},
+                    json={
+                        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                        "params": {"name": "update_subscribe", "arguments": {"subscribe": "discord"}},
+                    },
+                )
+                assert response.status_code == 401
+                assert response.headers["WWW-Authenticate"] == "Bearer"
+
+    _run(run())
+    subscription.assert_not_called()
+    assert current_caller.get() == authenticated_caller
+    output = capsys.readouterr().err
+    assert "invalid_mcp_credential" in output
+    assert token not in output
+    assert TEST_SECRET not in output
+    assert "forged-staff" not in output
+
+
+def test_discovery_credential_cannot_execute_tools(monkeypatch, authenticated_caller):
+    search = AsyncMock()
+    monkeypatch.setattr(mcp_server.rag_service, "search", search)
+    app = mcp_server.create_mcp_app()
+
+    async def run():
+        async with app.router.lifespan_context(app):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://test",
+                headers={
+                    "Authorization": f"Bearer {issue_mcp_token(TEST_SECRET, None)}",
+                    "Accept": "application/json, text/event-stream",
+                },
+            ) as client:
+                for method, params in (
+                    ("tools/list", {}),
+                    ("tools/call", {"name": "qa_retreviler", "arguments": {"query": "test"}}),
+                ):
+                    response = await client.post("/mcp", json={
+                        "jsonrpc": "2.0", "id": 1, "method": method, "params": params,
+                    })
+                    assert response.status_code == 200
+                    if method == "tools/call":
+                        assert '"isError":true' in response.text
+                        assert "authenticated platform caller" in response.text
+                    else:
+                        assert "qa_retreviler" in response.text
+        assert current_caller.get() == authenticated_caller
+
+    _run(run())
+    search.assert_not_called()
+
+
+def test_agent_mcp_client_discovers_then_executes_for_current_caller(monkeypatch):
+    calls = []
+
+    async def subscribe(*args):
+        calls.append(args)
+        await asyncio.sleep(0)
+        caller = current_caller.get()
+        assert caller is not None
+        assert caller.account_id == args[1]
+        return SimpleNamespace(success=True, message="updated")
+
+    monkeypatch.setattr(mcp_server.member_service, "update_user_subscription", subscribe)
+    app = mcp_server.create_mcp_app()
+
+    def http_client(headers=None, timeout=None, auth=None):
+        return httpx.AsyncClient(
+            headers=headers, timeout=timeout, auth=auth,
+            transport=httpx.ASGITransport(app=app),
+        )
+
+    monkeypatch.setattr(runtime, "mcp_config", {
+        "Retriever": {
+            "url": "http://test/mcp", "transport": "streamable_http",
+            "httpx_client_factory": http_client,
+        },
+    })
+
+    async def run():
+        parent = current_caller.set(None)
+        try:
+            async with app.router.lifespan_context(app):
+                client = runtime._create_mcp_client()
+                tools = {tool.name: tool for tool in await client.get_tools()}
+                assert current_caller.get() is None
+
+                async def call(platform, account_id):
+                    token = current_caller.set(CallerIdentity(
+                        platform=platform, account_id=account_id,
+                    ))
+                    try:
+                        await tools["update_subscribe"].ainvoke({"subscribe": "discord"})
+                        caller = current_caller.get()
+                        assert caller is not None
+                        assert caller.account_id == account_id
+                    finally:
+                        current_caller.reset(token)
+
+                await asyncio.gather(call("Discord", "caller-a"), call("LINE", "caller-b"))
+                assert current_caller.get() is None
+        finally:
+            current_caller.reset(parent)
+
+    _run(run())
+    assert sorted(calls) == [
+        ("Discord", "caller-a", "discord"), ("LINE", "caller-b", "discord"),
+    ]
+
+
+def test_staff_tool_checks_authenticated_caller_not_forged_arguments(monkeypatch):
+    staff = AsyncMock(return_value=False)
+    load_event = AsyncMock()
+    monkeypatch.setattr(mcp_server.member_notification_service.members, "is_staff", staff)
+    monkeypatch.setattr(
+        mcp_server.member_notification_service.events, "get_published_event_for_staff", load_event,
+    )
+    app = mcp_server.create_mcp_app()
+
+    async def run():
+        async with app.router.lifespan_context(app):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://test",
+                auth=McpCallerAuth(TEST_SECRET),
+            ) as client:
+                response = await client.post(
+                    "/mcp",
+                    headers={"Accept": "application/json, text/event-stream"},
+                    json={
+                        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                        "params": {
+                            "name": "notify_members",
+                            "arguments": {
+                                "platform": "LINE", "account_id": "forged-staff", "event_id": 42,
+                            },
+                        },
+                    },
+                )
+                assert response.status_code == 200
+                assert "此功能僅限已驗證的幹部使用" in response.text
+
+    _run(run())
+    staff.assert_awaited_once_with("Discord", "account-1")
+    load_event.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("secret", "valid"), [("", False), ("x" * 31, False), ("x" * 32, True)],
+)
+def test_mcp_and_agent_enforce_secret_length(monkeypatch, secret, valid):
+    monkeypatch.setattr(mcp_server, "MCP_AUTH_SECRET", secret)
+    monkeypatch.setattr(runtime, "MCP_AUTH_SECRET", secret)
+    if valid:
+        mcp_server.create_mcp_app()
+        runtime._create_mcp_client()
+        return
+    with pytest.raises(ValueError, match="MCP_AUTH_SECRET"):
+        mcp_server.create_mcp_app()
+    with pytest.raises(ValueError, match="MCP_AUTH_SECRET"):
+        runtime._create_mcp_client()
+
+
+def test_tool_calls_without_caller_fail_closed():
+    async def run():
+        token = current_caller.set(None)
+        try:
+            with pytest.raises(CallerIdentityError):
+                await mcp_server.update_subscribe("discord")
+            with pytest.raises(CallerIdentityError):
+                await runtime._correlate_mcp_tool(
+                    MCPToolCallRequest(name="update_subscribe", args={}, server_name="Retriever"),
+                    AsyncMock(),
+                )
+        finally:
+            current_caller.reset(token)
+
+    _run(run())
+
+
+def test_http_auth_refreshes_tokens_and_overrides_untrusted_headers(
+    monkeypatch, authenticated_caller,
+):
+    now = int(time.time())
+    auth = McpCallerAuth(TEST_SECRET)
+    claims = []
+    for offset in (0, 120):
+        monkeypatch.setattr(mcp_auth.time, "time", lambda: now + offset)
+        request = httpx.Request(
+            "POST", "http://test/mcp", headers={"Authorization": "Bearer untrusted"},
+        )
+        signed = next(auth.auth_flow(request))
+        token = signed.headers["Authorization"].removeprefix("Bearer ")
+        claims.append(jwt.decode(token, options={"verify_signature": False}))
+    assert claims[1]["iat"] - claims[0]["iat"] == 120
+    assert all(claim["exp"] - claim["iat"] == 60 for claim in claims)
+    assert all(claim["caller"] == authenticated_caller.model_dump() for claim in claims)
+
+
+def test_http_caller_context_is_restored_after_unhandled_error(authenticated_caller):
+    async def failing_app(scope, receive, send):
+        caller = current_caller.get()
+        assert caller is not None
+        assert caller.account_id == "other-caller"
+        raise RuntimeError("handler failed")
+
+    app = mcp_server.McpCallerMiddleware(failing_app, TEST_SECRET)
+    credential = issue_mcp_token(
+        TEST_SECRET, CallerIdentity(platform="LINE", account_id="other-caller"),
+    )
+
+    async def run():
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test",
+        ) as client:
+            with pytest.raises(RuntimeError, match="handler failed"):
+                await client.post("/mcp", headers={"Authorization": f"Bearer {credential}"})
+            assert current_caller.get() == authenticated_caller
+
+    _run(run())
+
+
+def test_notify_staff_uses_authenticated_attribution(monkeypatch):
+    send = AsyncMock(return_value=True)
+    monkeypatch.setattr(mcp_server.operational_notifier, "send_channel", send)
+    _run(mcp_server.notify_staff("Please help", context="A question"))
+    message = send.call_args.args[1]
+    assert "Test Caller" in message
+    assert "(Discord)" in message
+    assert "Please help" in message
 
 
 @pytest.mark.parametrize(
@@ -314,21 +648,21 @@ def test_mcp_exposes_supported_tool_set():
         pytest.param(
             "bind_email",
             "bind_user_platform",
-            ("member@example.test", "Discord", "account-1"),
+            ("member@example.test",),
             "⚠️ 綁定時發生錯誤",
             id="bind-email",
         ),
         pytest.param(
             "update_subscribe",
             "update_user_subscription",
-            ("Discord", "account-1", "discord"),
+            ("discord",),
             "⚠️ 更新訂閱設定時發生錯誤",
             id="update-subscribe",
         ),
         pytest.param(
             "update_personal_prompt",
             "update_personal_prompt",
-            ("Discord", "account-1", "concise"),
+            ("concise",),
             "⚠️ 更新個性備註時發生錯誤",
             id="update-personal-prompt",
         ),
@@ -394,7 +728,7 @@ def test_notify_members_rejects_non_staff_before_loading_data(monkeypatch):
         reject,
     )
 
-    result = _run(mcp_server.notify_members("Discord", "account-1"))
+    result = _run(mcp_server.notify_members())
 
     assert "此功能僅限已驗證的幹部使用" in result
 
@@ -424,7 +758,7 @@ def test_notify_members_reports_missing_event_without_sending(monkeypatch):
         notify_event,
     )
 
-    result = _run(mcp_server.notify_members("Discord", "account-1", event_id=42))
+    result = _run(mcp_server.notify_members(event_id=42))
 
     assert result == "找不到 ID 為 42 的活動。"
 
@@ -450,8 +784,6 @@ def test_notify_members_sends_formatted_event_notification(monkeypatch):
 
     result = _run(
         mcp_server.notify_members(
-            "Discord",
-            "account-1",
             event_id=42,
             note=" reminder ",
         )
@@ -472,7 +804,7 @@ def test_notify_members_lists_upcoming_events_with_ids(monkeypatch, has_events):
         list_upcoming,
     )
 
-    result = _run(mcp_server.notify_members("Discord", "account-1"))
+    result = _run(mcp_server.notify_members())
 
     if has_events:
         assert "ID 42: Agent Evaluation" in result
@@ -487,8 +819,8 @@ def test_mcp_runner_starts_streamable_http_server(monkeypatch, capsys):
     calls = []
     monkeypatch.setattr(mcp_server.rag_service, "initialize", lambda: True)
     monkeypatch.setattr(
-        mcp_server.mcp,
-        "streamable_http_app",
+        mcp_server,
+        "create_mcp_app",
         lambda: "starlette-app",
     )
     import uvicorn

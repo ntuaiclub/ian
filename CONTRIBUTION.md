@@ -21,6 +21,10 @@ cp .env.example .env
 - 社員與活動資料需要 `NTUAI_MCP_URL`、`NTUAI_MCP_API_KEY` 及相應讀寫權限。
 - `MCP_SERVER_URL` 是 Agent 連接**本地 Ian tools** 的位址，
   預設 `http://localhost:5191/mcp`，不是遠端 `NTUAI_MCP_URL`。
+- Agent 與 Ian MCP 必須設定相同且獨立的 `MCP_AUTH_SECRET`，
+  可用 `openssl rand -hex 32` 產生；未設定或少於 32 bytes 會明確失敗。
+  不可重用 `NTUAI_MCP_API_KEY`，跨主機連線使用 HTTPS。
+  呼叫者身分已移出工具參數，Agent 與 MCP 必須一起部署更新。
 - Discord、Facebook、LINE 與 ngrok 依要啟動的平台設定即可。
 
 不要提交 `.env`、憑證或真實使用者資料。

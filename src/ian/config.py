@@ -39,6 +39,7 @@ def _env_int(name: str, default: int) -> int:
 MCP_HOST = _env("MCP_HOST", "0.0.0.0")
 MCP_PORT = _env_int("MCP_PORT", 5191)
 MCP_SERVER_URL = _env("MCP_SERVER_URL", "http://localhost:5191/mcp")
+MCP_AUTH_SECRET = _env("MCP_AUTH_SECRET")
 
 CACHE_DIR = PROJECT_ROOT / "cache"
 DATA_DIR = PROJECT_ROOT / "data"

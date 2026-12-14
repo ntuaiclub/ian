@@ -42,6 +42,17 @@ Application 不依賴 infrastructure、gateway 或外部 SDK。
 
 ## 資料與權限
 
+- **MCP 呼叫者**：Gateway 的平台帳號經 runtime queue 傳遞，在消費端建立
+  request-scoped 身分；HTTP client 每次請求附上 60 秒有效的 HS256 JWT。
+  Ian MCP 驗證簽章、issuer、audience、有效期與身分格式後才建立呼叫者 context。
+  工具不接受模型指定 `platform`、`account_id` 或通知發起者姓名。
+  無呼叫者的已簽署服務憑證只供初始化與工具探索，不能執行任何工具；
+  `/health` 與 `/ready` 維持免驗證。角色與 tier 仍由資料庫判斷。
+  Agent 與 MCP 共用獨立的 `MCP_AUTH_SECRET`；憑證不放入 prompt 或日誌，
+  Account ID 不再放入 system message。
+  這是內部服務驗證，不是完整 OAuth；持有共享密鑰的程序仍可冒名，
+  被竊的 bearer token 在過期前仍可重放。若需隔離 Agent 遭入侵的風險，
+  應另設可信身分簽發服務；上游服務 API key 不能取代逐操作授權。
 - **社員與活動**：ntuai.dev Payload MCP 的 Users、Memberships、Events 是唯一來源。
   Repository 負責欄位 allowlist 與 schema 驗證，application 負責業務規則。
 - **身分綁定**：以已驗證 Email 與有效會籍綁定平台帳號；更新後讀回確認。

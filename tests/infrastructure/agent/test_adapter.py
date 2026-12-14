@@ -28,6 +28,7 @@ import pytest
 
 from ian.application.agent import AgentRequest, AgentService
 from ian.infrastructure.agent import langgraph, logging, runtime, sessions
+from ian.infrastructure.mcp_auth import current_caller
 
 
 class FakeDiscord:
@@ -149,10 +150,16 @@ async def test_langgraph_adapter_delegates_clear_and_startup(monkeypatch):
 async def test_agent_request_queues_one_summary_including_all_tool_retries(
     monkeypatch, fail
 ):
+    class CallerCheckingQueue(Queue):
+        def get(self, *args, **kwargs):
+            assert current_caller.get() is None
+            return super().get(*args, **kwargs)
+
     queued = []
     monkeypatch.setattr(logging, "local_logging", False)
     monkeypatch.setattr(logging.log_queue, "put", queued.append)
-    monkeypatch.setattr(runtime, "request_queue", Queue())
+    monkeypatch.setattr(runtime, "request_queue", CallerCheckingQueue())
+    monkeypatch.setattr(runtime, "MCP_AUTH_SECRET", "test-only-mcp-secret-not-for-production-159")
     monkeypatch.setattr(runtime, "dispatcher_future", None)
     monkeypatch.setattr(runtime, "pending_requests", set())
     monkeypatch.setattr(runtime, "start_dispatcher", lambda *_args: None)
@@ -177,6 +184,11 @@ async def test_agent_request_queues_one_summary_including_all_tool_retries(
 
     async def invoke(_input, config):
         session_id = config["configurable"]["thread_id"]
+        caller = current_caller.get()
+        assert caller is not None
+        assert caller.platform == session_id
+        assert caller.account_id == "private account"
+        assert "private account" not in str(_input)
         attempts[session_id] = attempts.get(session_id, 0) + 1
         correlations.append((
             config["metadata"]["correlation_id"],
@@ -236,6 +248,7 @@ async def test_agent_request_queues_one_summary_including_all_tool_retries(
     )
     assert runtime.request_correlation_id.get() is None
     assert runtime.request_platform.get() == "unknown"
+    assert current_caller.get() is None
     assert [call.args[0] for call in metrics.record_agent_call.call_args_list] == [
         "error" if fail else "success"
     ] * 3
