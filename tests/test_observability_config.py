@@ -83,7 +83,8 @@ def test_grafana_dashboard_uses_provisioned_prometheus_and_bounded_metrics():
     assert not any(selector in serialized for selector in private_selectors)
 
 
-def test_observability_stack_is_optional_and_loopback_only():
+def test_observability_stack_is_optional_and_loopback_only(monkeypatch):
+    monkeypatch.setenv("MCP_AUTH_SECRET", "test-only-compose-secret-not-for-production")
     compose = (PROJECT_ROOT / "docker-compose.yml").read_text(encoding="utf-8")
     assert compose.count("profiles: [observability]") == 3
     assert 'GF_AUTH_ANONYMOUS_ENABLED: "false"' in compose

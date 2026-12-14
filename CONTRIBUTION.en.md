@@ -22,6 +22,10 @@ Configure the services you need in [`.env.example`](.env.example):
   read/write permissions.
 - `MCP_SERVER_URL` connects the Agent to **local Ian tools**, defaulting to
   `http://localhost:5191/mcp`. It is not the remote `NTUAI_MCP_URL`.
+- Set the same dedicated `MCP_AUTH_SECRET` on the Agent and Ian MCP server
+  (generate with `openssl rand -hex 32`). Both require at least 32 bytes and reject
+  missing/short secrets. Never reuse `NTUAI_MCP_API_KEY`. Use HTTPS across hosts.
+  Deploy both components together: caller identity is no longer a tool argument.
 - Configure Discord, Facebook, LINE, and ngrok only as needed.
 
 Do not commit `.env`, credentials, or real user data.

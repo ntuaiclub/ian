@@ -26,10 +26,15 @@ import time
 from typing import Literal, ParamSpec, TypeVar
 import warnings
 
+import jwt
 from mcp.server.fastmcp import FastMCP
 from mcp.server.lowlevel.server import request_ctx
+from pydantic import ValidationError
+from starlette.applications import Starlette
+from starlette.datastructures import Headers
 from starlette.responses import JSONResponse
 from starlette.routing import Route
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from ian.application.member_notifications import (
     EventNotFoundError,
@@ -37,12 +42,20 @@ from ian.application.member_notifications import (
 )
 from ian.application.metrics import SOURCE_PLATFORMS
 from ian.config import (
+    MCP_AUTH_SECRET,
     MCP_HOST,
     MCP_PORT,
     STAFF_NOTIFICATION_CHANNEL_ID,
 )
 from ian.bootstrap import get_application
 from ian.domain.time import TZ_TPE
+from ian.infrastructure.mcp_auth import (
+    CallerIdentityError,
+    current_caller,
+    require_caller,
+    validate_mcp_secret,
+    verify_mcp_token,
+)
 from ian.utils.logging import log_event, request_correlation_id, request_platform
 
 warnings.filterwarnings("ignore", message="pkg_resources is deprecated")
@@ -61,6 +74,43 @@ McpToolOutcome = Literal["success", "failure", "error", "rejected", "not_ready"]
 _ToolParams = ParamSpec("_ToolParams")
 _ToolResult = TypeVar("_ToolResult")
 _mcp_tool_outcome: ContextVar[McpToolOutcome] = ContextVar("mcp_tool_outcome")
+
+
+class McpCallerMiddleware:
+    def __init__(self, app: ASGIApp, secret: str):
+        self.app = app
+        self.secret = secret
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or scope["path"] in {"/health", "/ready"}:
+            await self.app(scope, receive, send)
+            return
+        try:
+            scheme, _, token = Headers(scope=scope).get("authorization", "").partition(" ")
+            if scheme.lower() != "bearer" or not token:
+                raise jwt.InvalidTokenError("Missing bearer credential")
+            caller = verify_mcp_token(self.secret, token)
+        except (jwt.InvalidTokenError, ValidationError):
+            log_event(
+                "request_rejected",
+                "mcp_server",
+                level="warning",
+                status="rejected",
+                reason="invalid_mcp_credential",
+            )
+            response = JSONResponse(
+                {"error": "Valid MCP credentials are required"},
+                status_code=401,
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+            await response(scope, receive, send)
+            return
+
+        caller_token = current_caller.set(caller)
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            current_caller.reset(caller_token)
 
 
 def _instrument_mcp_tool(
@@ -94,6 +144,7 @@ def _instrument_mcp_tool(
             source_platform = source_platform if valid_platform else "unknown"
             platform_token = request_platform.set(source_platform)
             try:
+                require_caller()
                 if not valid_platform:
                     log_event(
                         "request_metadata_rejected",
@@ -102,6 +153,17 @@ def _instrument_mcp_tool(
                         reason="invalid_source_platform",
                     )
                 return await function(*args, **kwargs)
+            except CallerIdentityError:
+                _mcp_tool_outcome.set("rejected")
+                log_event(
+                    "request_rejected",
+                    "mcp_server",
+                    level="warning",
+                    status="rejected",
+                    operation=name,
+                    reason="missing_caller_identity",
+                )
+                raise
             except Exception:
                 _mcp_tool_outcome.set("error")
                 raise
@@ -158,11 +220,12 @@ def _log_mcp_tool_failure(
 @mcp.tool(name="event_retriever")
 @_instrument_mcp_tool("event_retriever")
 async def event_retriever(
-    platform: str = "",
-    account_id: str = "",
     query: str = "",
 ) -> str:
     """Search published Events visible to the caller's membership tier."""
+    caller = require_caller()
+    platform, account_id = caller.platform, caller.account_id
+
     try:
         tier = await member_service.get_member_tier(platform, account_id)
         log_event(
@@ -237,8 +300,6 @@ async def search_qa_chunks_by_semantics(query: str, top_k: int = 5) -> str:
 @_instrument_mcp_tool("notify_staff")
 async def notify_staff(
     message: str,
-    user_name: str = "",
-    platform: str | None = "",
     context: str = "",
 ) -> str:
     """
@@ -252,10 +313,11 @@ async def notify_staff(
 
     Args:
         message: 要通知幹部的訊息內容（應包含摘要和重要資訊）
-        user_name: 發起詢問的使用者名稱（選填）
-        platform: 使用者所在的平台（如 Discord、FB、LINE）（選填）
         context: 對話的相關上下文（選填）
     """
+    caller = require_caller()
+    user_name, platform = caller.user_name or caller.account_id, caller.platform
+
     try:
         # 格式化通知訊息
         timestamp = datetime.now(TZ_TPE).strftime("%Y-%m-%d %H:%M:%S")
@@ -292,7 +354,7 @@ async def notify_staff(
 
 @mcp.tool(name="bind_email")
 @_instrument_mcp_tool("bind_email")
-async def bind_email(email: str, platform: str, account_id: str) -> str:
+async def bind_email(email: str) -> str:
     """
     透過 Email 綁定社員身分。使用者提供 Email 後，系統會比對社員資料庫，
     若找到匹配的社員，就將該平台的帳號 ID 綁定到該社員帳號上。
@@ -304,9 +366,10 @@ async def bind_email(email: str, platform: str, account_id: str) -> str:
 
     Args:
         email: 使用者提供的 Email 地址（通常是 Gmail）
-        platform: 使用者所在的平台（Discord、FB、LINE）
-        account_id: 使用者在該平台上的唯一帳號 ID（從系統訊息中取得 Account ID）
     """
+    caller = require_caller()
+    platform, account_id = caller.platform, caller.account_id
+
     try:
         if not email or "@" not in email:
             _mcp_tool_outcome.set("rejected")
@@ -330,8 +393,6 @@ async def bind_email(email: str, platform: str, account_id: str) -> str:
 @mcp.tool(name="update_subscribe")
 @_instrument_mcp_tool("update_subscribe")
 async def update_subscribe(
-    platform: str,
-    account_id: str,
     subscribe: str | None = None,
 ) -> str:
     """
@@ -344,10 +405,11 @@ async def update_subscribe(
     - 傳入 null 表示取消所有訂閱
 
     Args:
-        platform: 使用者所在的平台（Discord、FB、LINE），從系統訊息中取得 Platform
-        account_id: 使用者在該平台上的唯一帳號 ID，從系統訊息中取得 Account ID
         subscribe: 單一平台（discord、fb、line），null 表示取消訂閱
     """
+    caller = require_caller()
+    platform, account_id = caller.platform, caller.account_id
+
     try:
         result = await member_service.update_user_subscription(
             platform, account_id, subscribe
@@ -369,7 +431,7 @@ async def update_subscribe(
 @mcp.tool(name="update_personal_prompt")
 @_instrument_mcp_tool("update_personal_prompt")
 async def update_personal_prompt(
-    platform: str, account_id: str, personal_prompt: str
+    personal_prompt: str,
 ) -> str:
     """
     記錄使用者的溝通風格、興趣領域或互動偏好。這些資訊會在未來的對話中幫助 Agent 調整回應方式。
@@ -381,10 +443,10 @@ async def update_personal_prompt(
     - 只記錄個性與偏好（如溝通風格、興趣領域），不記錄操作事件（如綁定、訂閱）或系統已有的資訊（如姓名、角色）
 
     Args:
-        platform: 使用者所在的平台（Discord、FB、LINE），從系統訊息中取得 Platform
-        account_id: 使用者在該平台上的唯一帳號 ID，從系統訊息中取得 Account ID
         personal_prompt: 使用者溝通風格、興趣與偏好的簡短描述（最多 100 字）
     """
+    caller = require_caller()
+    platform, account_id = caller.platform, caller.account_id
     try:
         result = await member_service.update_personal_prompt(
             platform, account_id, personal_prompt
@@ -406,16 +468,14 @@ async def update_personal_prompt(
 @mcp.tool(name="notify_members")
 @_instrument_mcp_tool("notify_members")
 async def notify_members(
-    platform: str,
-    account_id: str,
     event_id: int | None = None,
     note: str = "",
 ) -> str:
     """
     幹部專用工具：依有效社員的 subscribe 設定發送 Discord、Facebook、LINE 活動通知。
 
-    權限限制：系統會依 platform 與 account_id 從 ntuai.dev Users 查詢可信的
-    admin／check-in-staff role，不採信呼叫方傳入的角色文字。
+    權限限制：系統會依已驗證的呼叫者身分從 ntuai.dev Users 查詢可信的
+    admin／check-in-staff role，不採信模型傳入的身分或角色文字。
 
     使用流程：
     1. 若未提供 event_id，工具會回傳即將舉辦的 3 場活動資訊供選擇
@@ -423,11 +483,12 @@ async def notify_members(
     3. note 為選填備註，會附加在訊息最後
 
     Args:
-        platform: 使用者所在的平台（Discord、FB、LINE）
-        account_id: 使用者在該平台的帳號 ID，系統以此查詢可信的 staff role
         event_id: 要通知的活動 ID，留空則列出即將舉辦的活動
         note: 幹部附註訊息（選填），活動通知時附加在訊息最後
     """
+    caller = require_caller()
+    platform, account_id = caller.platform, caller.account_id
+
     try:
         if event_id is not None:
             result = await member_notification_service.notify_event(
@@ -500,10 +561,21 @@ def configure_health_routes() -> None:
         Route("/ready", readiness_check, methods=["GET"]),
     ]
 
+
+def create_mcp_app() -> Starlette:
+    validate_mcp_secret(MCP_AUTH_SECRET)
+    configure_health_routes()
+    app = mcp.streamable_http_app()
+    app.add_middleware(McpCallerMiddleware, secret=MCP_AUTH_SECRET)
+    return app
+
+
 def run_mcp_server(
     host: str = "0.0.0.0",
     port: int = 5191,
 ) -> None:
+    starlette_app = create_mcp_app()
+
     # Initialize Dependencies
     try:
         rag_service.initialize()
@@ -519,8 +591,6 @@ def run_mcp_server(
 
     import uvicorn
 
-    configure_health_routes()
-
     log_event(
         "service_started",
         "mcp_server",
@@ -531,5 +601,4 @@ def run_mcp_server(
         port=port,
     )
 
-    starlette_app = mcp.streamable_http_app()
     uvicorn.run(starlette_app, host=host, port=port, log_level="info")

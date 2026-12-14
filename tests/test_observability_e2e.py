@@ -155,6 +155,9 @@ def test_observability_collection_chain(monkeypatch, capsys):
     monkeypatch.setattr(runtime, "dispatcher_started", False)
     monkeypatch.setattr(runtime, "loop_agent", None)
     monkeypatch.setattr(runtime, "GOOGLE_API_KEY", "e2e-not-a-real-key")
+    secret = "e2e-only-mcp-secret-not-for-production-159"
+    monkeypatch.setattr(runtime, "MCP_AUTH_SECRET", secret)
+    monkeypatch.setattr(mcp_server, "MCP_AUTH_SECRET", secret)
     monkeypatch.setattr(sessions, "sessions", {})
     monkeypatch.setattr(usage, "usage_tracker", {})
 
@@ -210,7 +213,7 @@ def test_observability_collection_chain(monkeypatch, capsys):
     ])
     adapter = None
     try:
-        with serve(stub) as stub_url, serve(mcp_server.mcp.streamable_http_app()) as mcp_url:
+        with serve(stub) as stub_url, serve(mcp_server.create_mcp_app()) as mcp_url:
             monkeypatch.setattr(discord, "API_BASE_URL", stub_url + "/discord")
             monkeypatch.setattr(runtime, "mcp_config", {
                 "Retriever": {"url": mcp_url + "/mcp", "transport": "streamable_http"},

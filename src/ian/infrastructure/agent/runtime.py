@@ -32,11 +32,12 @@ from langchain_core.messages import ToolMessage
 from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain_mcp_adapters.client import MultiServerMCPClient
 from langchain_mcp_adapters.interceptors import MCPToolCallRequest
+from langchain_mcp_adapters.sessions import Connection, StreamableHttpConnection
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.types import Command
 from mcp.types import CallToolResult
 
-from ian.config import GOOGLE_API_KEY, MCP_SERVER_URL
+from ian.config import GOOGLE_API_KEY, MCP_AUTH_SECRET, MCP_SERVER_URL
 from ian.application.agent import AgentExecutionError
 from ian.application.metrics import normalize_source_platform
 from ian.domain.injection import INJECTION_REJECTION_MSG, detect_prompt_injection
@@ -62,6 +63,12 @@ from ian.infrastructure.agent.sessions import (
     upsert_session,
 )
 from ian.infrastructure.agent.usage import check_and_update_usage
+from ian.infrastructure.mcp_auth import (
+    CallerIdentity,
+    McpCallerAuth,
+    current_caller,
+    require_caller,
+)
 from ian.utils.logging import (
     elapsed_ms,
     hash_identifier,
@@ -112,6 +119,7 @@ async def _correlate_mcp_tool(
         [MCPToolCallRequest], Awaitable[CallToolResult | ToolMessage | Command]
     ],
 ) -> CallToolResult | ToolMessage | Command:
+    require_caller()
     correlation_id = request_correlation_id.get()
     headers = {
         key: value for key, value in (request.headers or {}).items()
@@ -124,7 +132,7 @@ async def _correlate_mcp_tool(
     return await handler(request.override(headers=headers))
 
 
-mcp_config = {
+mcp_config: dict[str, StreamableHttpConnection] = {
     "Retriever": {
         "url": MCP_SERVER_URL,
         "transport": "streamable_http",
@@ -132,11 +140,20 @@ mcp_config = {
 }
 
 
+def _create_mcp_client() -> MultiServerMCPClient:
+    auth = McpCallerAuth(MCP_AUTH_SECRET)
+    connections: dict[str, Connection] = {
+        name: {**connection, "auth": auth}
+        for name, connection in mcp_config.items()
+    }
+    return MultiServerMCPClient(
+        connections, tool_interceptors=[_correlate_mcp_tool]
+    )
+
+
 async def run_agentic_workflow():
     """Main event loop: dequeue requests and invoke the LangGraph agent."""
-    client = MultiServerMCPClient(
-        mcp_config, tool_interceptors=[_correlate_mcp_tool]
-    )
+    client = _create_mcp_client()
     google_api_key = GOOGLE_API_KEY
     if not google_api_key:
         log_event(
@@ -240,7 +257,11 @@ async def run_agentic_workflow():
                     )
 
             # Agent invocation (outside the lock for long-running I/O)
+            caller_token = current_caller.set(None)
             try:
+                current_caller.set(CallerIdentity(
+                    platform=platform, account_id=account_id, user_name=user_name,
+                ))
                 # Safely get agent_obj after ensuring session exists and agent is initialized
                 with sessions_lock:
                     agent_obj, channel_id = get_session_agent_and_channel(session_id)
@@ -252,7 +273,7 @@ async def run_agentic_workflow():
                 member_note = (member.personal_prompt or "").strip() if member else ""
                 subscribe_info = (member.subscribe or "").strip() if member else ""
 
-                sys_content = f"Current time in Taiwan：{nowdatetime}, {nowday}。User name：{user_name}, User role：{user_role}, Channel ID: {channel_id}, Platform: {platform}, Account ID: {account_id}"
+                sys_content = f"Current time in Taiwan：{nowdatetime}, {nowday}。User name：{user_name}, User role：{user_role}, Channel ID: {channel_id}, Platform: {platform}"
                 if member_note:
                     sys_content += f"\nUser note：{member_note}"
                 if subscribe_info:
@@ -310,9 +331,7 @@ async def run_agentic_workflow():
                                 operation="refresh_mcp_tools",
                                 error=mcp_err,
                             )
-                            client = MultiServerMCPClient(
-                                mcp_config, tool_interceptors=[_correlate_mcp_tool]
-                            )
+                            client = _create_mcp_client()
                             tools = await client.get_tools()
                         memory = MemorySaver()
                         new_agent = create_agent(
@@ -498,6 +517,7 @@ async def run_agentic_workflow():
                     failure.__cause__ = error_msg
                     fut.set_exception(failure)
             finally:
+                current_caller.reset(caller_token)
                 request_platform.reset(platform_token)
                 request_correlation_id.reset(correlation_token)
     finally:
