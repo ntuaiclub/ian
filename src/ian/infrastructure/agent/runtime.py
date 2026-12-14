@@ -94,23 +94,22 @@ pending_requests_lock = threading.Lock()
 """
 MCP tools with single agent executor
 """
-request_queue: Queue[
-    tuple[
-        str,
-        str,
-        str,
-        str | list[str],
-        float,
-        str,
-        str,
-        str,
-        User | None,
-        RequestSummary | None,
-        str,
-        str,
-        Future,
-    ] | None
-] = Queue()
+_QueuedRequest = tuple[
+    str,  # session_id: conversation identifier
+    str,  # user_name: caller's display name
+    str,  # question: user message
+    str | list[str],  # user_role: caller's role label(s)
+    float,  # timestamp: request time as Unix seconds
+    str,  # channel_id: originating channel identifier
+    str,  # platform: caller's account platform
+    str,  # account_id: caller's platform account identifier
+    User | None,  # member: resolved member profile, if available
+    RequestSummary | None,  # summary: request-scoped logging summary
+    str,  # correlation_id: identifier linking request logs and tool calls
+    str,  # source_platform: normalized source for logging and metrics
+    Future,  # fut: delivers the response or execution error to the caller
+]
+request_queue: Queue[_QueuedRequest | None] = Queue()
 
 
 async def _correlate_mcp_tool(
@@ -153,6 +152,7 @@ def _create_mcp_client() -> MultiServerMCPClient:
 
 async def run_agentic_workflow():
     """Main event loop: dequeue requests and invoke the LangGraph agent."""
+    # Initialize the shared MCP client and report missing model credentials.
     client = _create_mcp_client()
     google_api_key = GOOGLE_API_KEY
     if not google_api_key:
@@ -164,6 +164,8 @@ async def run_agentic_workflow():
             job="agent_startup",
             reason="missing_google_api_key",
         )
+
+    # Configure the primary model and its fallback for all session agents.
     primary_llm = ChatGoogleGenerativeAI(
         model="gemini-3-flash-preview",
         google_api_key=google_api_key,
@@ -173,32 +175,42 @@ async def run_agentic_workflow():
         google_api_key=google_api_key,
     )
     llm = primary_llm.with_fallbacks([fallback_llm])
-    tools = await client.get_tools()
-    try:
-        while True:
-            queued_request = await asyncio.to_thread(request_queue.get)
-            if queued_request is None:
-                break
-            (
-                session_id,
-                user_name,
-                question,
-                user_role,
-                timestamp,
-                channel_id,
-                platform,
-                account_id,
-                member,
-                summary,
-                correlation_id,
-                source_platform,
-                fut,
-            ) = queued_request
-            invocation_started_at = time.monotonic()
-            correlation_token = request_correlation_id.set(correlation_id)
-            platform_token = request_platform.set(source_platform)
 
-            # Log 使用者訊息
+    # Discover the initial tool set before accepting queued requests.
+    tools = await client.get_tools()
+
+    async def process_request(queued_request: _QueuedRequest) -> None:
+        """Execute one request, restoring context before the next dequeue."""
+        nonlocal client, tools
+
+        # Unpack the queued payload without changing its field order.
+        (
+            session_id,
+            user_name,
+            question,
+            user_role,
+            timestamp,
+            channel_id,
+            platform,
+            account_id,
+            member,
+            summary,
+            correlation_id,
+            source_platform,
+            fut,
+        ) = queued_request
+
+        # Scope timing, log metadata, and caller identity to this request.
+        invocation_started_at = time.monotonic()
+        correlation_token = request_correlation_id.set(correlation_id)
+        platform_token = request_platform.set(source_platform)
+        caller_token = current_caller.set(None)
+        try:
+            current_caller.set(CallerIdentity(
+                platform=platform, account_id=account_id, user_name=user_name,
+            ))
+
+            # Record the incoming message with identifying content redacted.
             add_log(
                 "USER_MESSAGE",
                 user_name=hash_identifier(user_name),
@@ -208,18 +220,18 @@ async def run_agentic_workflow():
                 platform=platform,
             )
 
-            # 動態產生時間資訊
+            # Convert the request timestamp to Taiwan time for the prompt.
             tz_taipei = timezone(timedelta(hours=8))
             dt_object = datetime.fromtimestamp(timestamp, tz=tz_taipei)
             nowdatetime = dt_object.strftime("%Y-%m-%d %H:%M:%S")
             nowday = dt_object.strftime("%A")
 
-            current_timestamp = time.time()  # Get current time for timeout logic
-
+            # Expire stale sessions and refresh the current session metadata.
+            current_timestamp = time.time()
             with sessions_lock:
                 clear_session_if_timeout(
                     session_id, current_timestamp
-                )  # Check before processing
+                )
 
                 session, was_created = upsert_session(
                     session_id,
@@ -236,7 +248,7 @@ async def run_agentic_workflow():
                         session_id=hash_identifier(session_id),
                     )
 
-                # Initialize or re-initialize agent if needed
+                # Create a checkpointed agent only when the session has none.
                 if session.get("agent") is None:
                     memory = MemorySaver()
                     agent = create_agent(
@@ -256,273 +268,299 @@ async def run_agentic_workflow():
                         operation="create_session_agent",
                     )
 
-            # Agent invocation (outside the lock for long-running I/O)
-            caller_token = current_caller.set(None)
-            try:
-                current_caller.set(CallerIdentity(
-                    platform=platform, account_id=account_id, user_name=user_name,
-                ))
-                # Safely get agent_obj after ensuring session exists and agent is initialized
-                with sessions_lock:
-                    agent_obj, channel_id = get_session_agent_and_channel(session_id)
+            # Read shared state under the lock; keep model I/O outside it.
+            with sessions_lock:
+                agent_obj, channel_id = get_session_agent_and_channel(session_id)
 
-                user_message = (
-                    f"[Name:{user_name} Role:{user_role}] Message: {question}"
-                )
+            # Build the user message and request-specific system context.
+            user_message = (
+                f"[Name:{user_name} Role:{user_role}] Message: {question}"
+            )
 
-                member_note = (member.personal_prompt or "").strip() if member else ""
-                subscribe_info = (member.subscribe or "").strip() if member else ""
+            member_note = (member.personal_prompt or "").strip() if member else ""
+            subscribe_info = (member.subscribe or "").strip() if member else ""
 
-                sys_content = f"Current time in Taiwan：{nowdatetime}, {nowday}。User name：{user_name}, User role：{user_role}, Channel ID: {channel_id}, Platform: {platform}"
-                if member_note:
-                    sys_content += f"\nUser note：{member_note}"
-                if subscribe_info:
-                    sys_content += f"\nUser subscribe：{subscribe_info}"
+            sys_content = f"Current time in Taiwan：{nowdatetime}, {nowday}。User name：{user_name}, User role：{user_role}, Channel ID: {channel_id}, Platform: {platform}"
+            if member_note:
+                sys_content += f"\nUser note：{member_note}"
+            if subscribe_info:
+                sys_content += f"\nUser subscribe：{subscribe_info}"
 
-                # 使用 callback handler 追蹤工具呼叫
-                log_callback = DiscordLogCallbackHandler(summary)
+            # Track tool results and retries in the request summary.
+            log_callback = DiscordLogCallbackHandler(summary)
 
-                MAX_URL_RETRIES = 2  # 最多嘗試次數（含首次）
-                MAX_INVOKE_RETRIES = 3  # ainvoke 失敗時最多重試次數（含首次）
-                FAKE_URL_PLACEHOLDER = URL_PLACEHOLDER
+            # Both retry budgets include the initial attempt.
+            MAX_URL_RETRIES = 2
+            MAX_INVOKE_RETRIES = 3
+            FAKE_URL_PLACEHOLDER = URL_PLACEHOLDER
 
-                agent_msg = None
-                last_invoke_error = None
+            agent_msg = None
+            last_invoke_error = None
 
-                for invoke_attempt in range(MAX_INVOKE_RETRIES):
-                    if invoke_attempt > 0:
-                        if summary is not None:
-                            summary.retries += 1
-                        # 重建 agent 並重新取得 MCP 工具，以清除損壞的連線/對話歷史
-                        root_cause = (
-                            _unwrap_exception(last_invoke_error)
-                            if last_invoke_error
-                            else last_invoke_error
-                        )
-                        add_log(
-                            "RETRY",
-                            user_name=hash_identifier(user_name),
-                            reason=f"Tool 執行錯誤，重試中 ({type(root_cause).__name__})",
-                            attempt=invoke_attempt + 1,
-                        )
+            # Retry failed invocations with refreshed tools and clean memory.
+            for invoke_attempt in range(MAX_INVOKE_RETRIES):
+                if invoke_attempt > 0:
+                    if summary is not None:
+                        summary.retries += 1
+
+                    # Report the root cause of the preceding invocation failure.
+                    root_cause = (
+                        _unwrap_exception(last_invoke_error)
+                        if last_invoke_error
+                        else last_invoke_error
+                    )
+                    add_log(
+                        "RETRY",
+                        user_name=hash_identifier(user_name),
+                        reason=f"Tool 執行錯誤，重試中 ({type(root_cause).__name__})",
+                        attempt=invoke_attempt + 1,
+                    )
+                    log_event(
+                        "agent_retry",
+                        "agent_runtime",
+                        level="warning",
+                        platform=platform,
+                        status="retrying",
+                        correlation_id=correlation_id,
+                        session_id=session_id,
+                        reason="invoke_error",
+                        attempt=invoke_attempt + 1,
+                        error=root_cause,
+                    )
+
+                    # Replace the MCP client if refreshing its tools fails.
+                    try:
+                        tools = await client.get_tools()
+                    except Exception as mcp_err:
                         log_event(
-                            "agent_retry",
+                            "operation_failed",
                             "agent_runtime",
                             level="warning",
                             platform=platform,
                             status="retrying",
                             correlation_id=correlation_id,
                             session_id=session_id,
-                            reason="invoke_error",
-                            attempt=invoke_attempt + 1,
-                            error=root_cause,
+                            operation="refresh_mcp_tools",
+                            error=mcp_err,
                         )
-                        try:
-                            tools = await client.get_tools()
-                        except Exception as mcp_err:
+                        client = _create_mcp_client()
+                        tools = await client.get_tools()
+
+                    # Discard damaged conversation state before invoking again.
+                    memory = MemorySaver()
+                    new_agent = create_agent(
+                        model=llm,
+                        tools=tools,
+                        system_prompt=SYS_PROMPT,
+                        checkpointer=memory,
+                    )
+                    with sessions_lock:
+                        set_session_agent(session_id, new_agent, memory)
+                    agent_obj = new_agent
+                    log_callback = DiscordLogCallbackHandler(summary)
+
+                # Retry responses containing the URL validation placeholder.
+                try:
+                    for attempt in range(MAX_URL_RETRIES):
+                        if attempt > 0:
+                            if summary is not None:
+                                summary.retries += 1
+
+                            # Keep previously observed tool URLs across retries.
+                            prev_results = log_callback.tool_results
+                            log_callback = DiscordLogCallbackHandler(summary)
+                            log_callback.tool_results = (
+                                prev_results
+                            )
+
+                            # Record why the response needs another attempt.
+                            add_log(
+                                "RETRY",
+                                user_name=hash_identifier(user_name),
+                                reason="URL 驗證失敗，重試中",
+                                attempt=attempt + 1,
+                            )
                             log_event(
-                                "operation_failed",
+                                "agent_retry",
                                 "agent_runtime",
                                 level="warning",
                                 platform=platform,
                                 status="retrying",
                                 correlation_id=correlation_id,
                                 session_id=session_id,
-                                operation="refresh_mcp_tools",
-                                error=mcp_err,
+                                reason="url_validation",
+                                attempt=attempt + 1,
                             )
-                            client = _create_mcp_client()
-                            tools = await client.get_tools()
-                        memory = MemorySaver()
-                        new_agent = create_agent(
-                            model=llm,
-                            tools=tools,
-                            system_prompt=SYS_PROMPT,
-                            checkpointer=memory,
-                        )
-                        with sessions_lock:
-                            set_session_agent(session_id, new_agent, memory)
-                        agent_obj = new_agent
-                        log_callback = DiscordLogCallbackHandler(summary)
 
-                    try:
-                        for attempt in range(MAX_URL_RETRIES):
-                            if attempt > 0:
-                                if summary is not None:
-                                    summary.retries += 1
-                                prev_results = log_callback.tool_results
-                                log_callback = DiscordLogCallbackHandler(summary)
-                                log_callback.tool_results = (
-                                    prev_results  # 保留上次 tool 回傳的 URL
-                                )
-                                add_log(
-                                    "RETRY",
-                                    user_name=hash_identifier(user_name),
-                                    reason="URL 驗證失敗，重試中",
-                                    attempt=attempt + 1,
-                                )
-                                log_event(
-                                    "agent_retry",
-                                    "agent_runtime",
-                                    level="warning",
-                                    platform=platform,
-                                    status="retrying",
-                                    correlation_id=correlation_id,
-                                    session_id=session_id,
-                                    reason="url_validation",
-                                    attempt=attempt + 1,
-                                )
+                        # Add a stricter URL instruction only on a URL retry.
+                        invoke_sys_content = sys_content
+                        if attempt > 0:
+                            invoke_sys_content += "\n⚠️ 重要提醒：請勿自行編造或猜測任何網址連結。只使用工具回傳的連結或系統提示中已有的連結。如果沒有確切的連結，請告訴使用者你目前沒有該連結，建議他們聯繫幹部。"
 
-                            invoke_sys_content = sys_content
-                            if attempt > 0:
-                                invoke_sys_content += "\n⚠️ 重要提醒：請勿自行編造或猜測任何網址連結。只使用工具回傳的連結或系統提示中已有的連結。如果沒有確切的連結，請告訴使用者你目前沒有該連結，建議他們聯繫幹部。"
-
-                            agent_msg = await agent_obj.ainvoke(
-                                {
-                                    "messages": [
-                                        {"role": "user", "content": user_message},
-                                        {
-                                            "role": "system",
-                                            "content": invoke_sys_content,
-                                        },
-                                    ]
-                                },
-                                config={
-                                    "configurable": {"thread_id": session_id},
-                                    "callbacks": [log_callback],
-                                    "metadata": {
-                                        "correlation_id": correlation_id,
-                                        "platform": source_platform,
+                        # Invoke the session agent with request-scoped metadata.
+                        agent_msg = await agent_obj.ainvoke(
+                            {
+                                "messages": [
+                                    {"role": "user", "content": user_message},
+                                    {
+                                        "role": "system",
+                                        "content": invoke_sys_content,
                                     },
+                                ]
+                            },
+                            config={
+                                "configurable": {"thread_id": session_id},
+                                "callbacks": [log_callback],
+                                "metadata": {
+                                    "correlation_id": correlation_id,
+                                    "platform": source_platform,
                                 },
-                            )
-                            messages = agent_msg.get("messages", "⚠️ 回覆解析失敗")
-                            raw_content = messages[
-                                -1
-                            ].content  # last response from agent
-
-                            # 處理複雜的回應結構 (Gemini 可能返回 list of dict)
-                            if isinstance(raw_content, list):
-                                text_parts = []
-                                for item in raw_content:
-                                    if isinstance(item, dict) and "text" in item:
-                                        text_parts.append(item["text"])
-                                    elif isinstance(item, str):
-                                        text_parts.append(item)
-                                parsed_agent_response = "".join(text_parts)
-                            elif (
-                                isinstance(raw_content, dict) and "text" in raw_content
-                            ):
-                                parsed_agent_response = raw_content["text"]
-                            else:
-                                parsed_agent_response = str(raw_content)
-
-                            # 驗證回覆中的 URL 是否來自合法來源，移除 LLM 捏造的連結
-                            # 同一 session 內的後續訊息可能不會重新呼叫 tool，
-                            # 因此也要從 session history 中的 ToolMessage 提取合法 URL
-                            all_tool_texts = list(log_callback.tool_results)
-                            for msg in messages:
-                                if hasattr(msg, "type") and msg.type == "tool":
-                                    all_tool_texts.append(extract_text_from_output(msg))
-                            parsed_agent_response = _validate_agent_response_urls(
-                                parsed_agent_response, all_tool_texts
-                            )
-
-                            # 如果沒有捏造的 URL，跳出重試迴圈
-                            if FAKE_URL_PLACEHOLDER not in parsed_agent_response:
-                                break
-
-                        # ainvoke 成功，跳出外層重試迴圈
-                        break
-
-                    except BaseException as invoke_error:
-                        if isinstance(invoke_error, (asyncio.CancelledError, KeyboardInterrupt, SystemExit)):
-                            raise
-                        last_invoke_error = invoke_error
-                        root_cause = _unwrap_exception(invoke_error)
-                        add_log(
-                            "ERROR",
-                            error=type(root_cause).__name__,
-                            context="Tool execution",
+                            },
                         )
-                        log_event(
-                            "agent_retry",
-                            "agent_runtime",
-                            level="warning",
-                            platform=platform,
-                            status="failure",
-                            correlation_id=correlation_id,
-                            session_id=session_id,
-                            reason="invoke_error",
-                            attempt=invoke_attempt + 1,
-                            error=root_cause,
+
+                        # Extract text from the final model message.
+                        messages = agent_msg.get("messages", "⚠️ 回覆解析失敗")
+                        raw_content = messages[
+                            -1
+                        ].content
+
+                        # Normalize Gemini's list, dictionary, or plain-text output.
+                        if isinstance(raw_content, list):
+                            text_parts = []
+                            for item in raw_content:
+                                if isinstance(item, dict) and "text" in item:
+                                    text_parts.append(item["text"])
+                                elif isinstance(item, str):
+                                    text_parts.append(item)
+                            parsed_agent_response = "".join(text_parts)
+                        elif (
+                            isinstance(raw_content, dict) and "text" in raw_content
+                        ):
+                            parsed_agent_response = raw_content["text"]
+                        else:
+                            parsed_agent_response = str(raw_content)
+
+                        # Include tool history: follow-up turns may reuse earlier URLs.
+                        all_tool_texts = list(log_callback.tool_results)
+                        for msg in messages:
+                            if hasattr(msg, "type") and msg.type == "tool":
+                                all_tool_texts.append(extract_text_from_output(msg))
+
+                        # Replace URLs not supported by tool output or the prompt.
+                        parsed_agent_response = _validate_agent_response_urls(
+                            parsed_agent_response, all_tool_texts
                         )
-                        if invoke_attempt >= MAX_INVOKE_RETRIES - 1:
-                            # 所有重試都失敗，拋出讓外層處理
-                            raise
 
-                if not fut.done():
-                    fut.set_result(parsed_agent_response)
+                        # Stop URL retries once no validation placeholder remains.
+                        if FAKE_URL_PLACEHOLDER not in parsed_agent_response:
+                            break
 
-                log_event(
-                    "agent_completed",
-                    "agent_runtime",
-                    platform=platform,
-                    status="success",
-                    duration_ms=elapsed_ms(invocation_started_at),
-                    correlation_id=correlation_id,
-                    session_id=session_id,
-                    account_id=account_id,
-                )
+                    # A completed invocation needs no further invocation retries.
+                    break
 
-                # Log Agent 回應
-                add_log(
-                    "AGENT_RESPONSE",
-                    user_name=hash_identifier(user_name),
-                    response=redact_user_content(parsed_agent_response),
-                )
+                except BaseException as invoke_error:
+                    # Propagate cancellation and process-exit signals unchanged.
+                    if isinstance(invoke_error, (asyncio.CancelledError, KeyboardInterrupt, SystemExit)):
+                        raise
 
-            except BaseException as error_msg:
-                if isinstance(error_msg, (asyncio.CancelledError, KeyboardInterrupt, SystemExit)):
-                    raise
-                # Log 錯誤（展開 ExceptionGroup 以顯示真正的根因）
-                root_cause = _unwrap_exception(error_msg)
-                add_log(
-                    "ERROR",
-                    error=type(root_cause).__name__,
-                    context="LLM invoke",
-                )
-                log_event(
-                    "agent_failed",
-                    "agent_runtime",
-                    level="error",
-                    platform=platform,
-                    status="error",
-                    duration_ms=elapsed_ms(invocation_started_at),
-                    correlation_id=correlation_id,
-                    session_id=session_id,
-                    account_id=account_id,
-                    error=root_cause,
-                )
-                # 重置 session，避免殘留的 AIMessage（帶 tool_calls 但無 ToolMessage）
-                # 導致後續請求因 INVALID_CHAT_HISTORY 持續失敗
-                if summary is not None:
-                    summary.fail(error_msg)
-                with sessions_lock:
-                    reset_session_agent(session_id, user_name)
-                if not fut.done():
-                    failure = AgentExecutionError(
-                        "⚠️ 發生錯誤，請稍後再試。\nError occurred, please try again later."
+                    # Retain and report the failure for the next retry attempt.
+                    last_invoke_error = invoke_error
+                    root_cause = _unwrap_exception(invoke_error)
+                    add_log(
+                        "ERROR",
+                        error=type(root_cause).__name__,
+                        context="Tool execution",
                     )
-                    failure.__cause__ = error_msg
-                    fut.set_exception(failure)
-            finally:
-                current_caller.reset(caller_token)
-                request_platform.reset(platform_token)
-                request_correlation_id.reset(correlation_token)
-    finally:
-        if hasattr(client, "aclose"):
-            await client.aclose()
+                    log_event(
+                        "agent_retry",
+                        "agent_runtime",
+                        level="warning",
+                        platform=platform,
+                        status="failure",
+                        correlation_id=correlation_id,
+                        session_id=session_id,
+                        reason="invoke_error",
+                        attempt=invoke_attempt + 1,
+                        error=root_cause,
+                    )
+
+                    # Let request-level error handling resolve exhausted retries.
+                    if invoke_attempt >= MAX_INVOKE_RETRIES - 1:
+                        raise
+
+            # Deliver the response unless the caller has already finished.
+            if not fut.done():
+                fut.set_result(parsed_agent_response)
+
+            # Record completion timing and a redacted response.
+            log_event(
+                "agent_completed",
+                "agent_runtime",
+                platform=platform,
+                status="success",
+                duration_ms=elapsed_ms(invocation_started_at),
+                correlation_id=correlation_id,
+                session_id=session_id,
+                account_id=account_id,
+            )
+
+            add_log(
+                "AGENT_RESPONSE",
+                user_name=hash_identifier(user_name),
+                response=redact_user_content(parsed_agent_response),
+            )
+
+        except BaseException as error_msg:
+            # Never convert cancellation or process-exit signals into a reply.
+            if isinstance(error_msg, (asyncio.CancelledError, KeyboardInterrupt, SystemExit)):
+                raise
+
+            # Unwrap exception groups so logs identify the underlying failure.
+            root_cause = _unwrap_exception(error_msg)
+            add_log(
+                "ERROR",
+                error=type(root_cause).__name__,
+                context="LLM invoke",
+            )
+            log_event(
+                "agent_failed",
+                "agent_runtime",
+                level="error",
+                platform=platform,
+                status="error",
+                duration_ms=elapsed_ms(invocation_started_at),
+                correlation_id=correlation_id,
+                session_id=session_id,
+                account_id=account_id,
+                error=root_cause,
+            )
+
+            # Reset incomplete tool-call history so later requests can recover.
+            if summary is not None:
+                summary.fail(error_msg)
+            with sessions_lock:
+                reset_session_agent(session_id, user_name)
+
+            # Deliver an explicit execution error while preserving its cause.
+            if not fut.done():
+                failure = AgentExecutionError(
+                    "⚠️ 發生錯誤，請稍後再試。\nError occurred, please try again later."
+                )
+                failure.__cause__ = error_msg
+                fut.set_exception(failure)
+
+        finally:
+            # Restore prior context on success, failure, and cancellation.
+            current_caller.reset(caller_token)
+            request_platform.reset(platform_token)
+            request_correlation_id.reset(correlation_token)
+
+    # Dispatch requests sequentially until the shutdown sentinel arrives.
+    while True:
+        queued_request = await asyncio.to_thread(request_queue.get)
+        if queued_request is None:
+            break
+        await process_request(queued_request)
 
 
 def _on_dispatcher_done(workflow: Future) -> None:
