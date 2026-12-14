@@ -26,7 +26,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from ian.application.agent import AgentRequest, AgentService
+from ian.application.agent import AgentExecutionError, AgentRequest, AgentService
 from ian.infrastructure.agent import langgraph, logging, runtime, sessions
 from ian.infrastructure.mcp_auth import current_caller
 
@@ -153,6 +153,8 @@ async def test_agent_request_queues_one_summary_including_all_tool_retries(
     class CallerCheckingQueue(Queue):
         def get(self, *args, **kwargs):
             assert current_caller.get() is None
+            assert runtime.request_correlation_id.get() is None
+            assert runtime.request_platform.get() == "unknown"
             return super().get(*args, **kwargs)
 
     queued = []
@@ -263,6 +265,116 @@ async def test_agent_request_queues_one_summary_including_all_tool_retries(
         assert entry["response_length"] == len(responses[0].text)
         assert entry["duration_ms"] >= 0
         assert "private" not in str(entry)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "failure_stage", ["success", "timestamp", "session_agent", "invoke", "cancel"],
+)
+async def test_runtime_isolates_request_context_across_completion_and_cancellation(
+    monkeypatch, failure_stage
+):
+    class ContextCheckingQueue(Queue):
+        def get(self, *args, **kwargs):
+            assert current_caller.get() is None
+            assert runtime.request_correlation_id.get() == "dispatcher"
+            assert runtime.request_platform.get() == "unknown"
+            return super().get(*args, **kwargs)
+
+    monkeypatch.setattr(runtime, "request_queue", ContextCheckingQueue())
+    monkeypatch.setattr(sessions, "sessions", {})
+    monkeypatch.setattr(runtime, "add_log", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(
+        runtime, "ChatGoogleGenerativeAI",
+        lambda **_kwargs: SimpleNamespace(with_fallbacks=lambda _models: object()),
+    )
+    finished_contexts = []
+
+    async def get_tools():
+        return []
+
+    async def workflow():
+        try:
+            await runtime.run_agentic_workflow()
+        finally:
+            finished_contexts.append((
+                current_caller.get(),
+                runtime.request_correlation_id.get(),
+                runtime.request_platform.get(),
+            ))
+
+    monkeypatch.setattr(
+        runtime, "_create_mcp_client",
+        lambda: SimpleNamespace(get_tools=get_tools),
+    )
+    started = asyncio.Event()
+
+    async def invoke(_input, config):
+        caller = current_caller.get()
+        assert caller is not None
+        assert config["configurable"]["thread_id"] == "session"
+        assert caller.account_id == config["metadata"]["correlation_id"]
+        assert runtime.request_correlation_id.get() == caller.account_id
+        assert runtime.request_platform.get() == "local"
+        if caller.account_id == "first":
+            if failure_stage == "invoke":
+                raise RuntimeError("invocation failed")
+            if failure_stage == "cancel":
+                started.set()
+                await asyncio.Event().wait()
+        return {"messages": [SimpleNamespace(content="answer")]}
+
+    creations = 0
+
+    def create_agent(**_kwargs):
+        nonlocal creations
+        creations += 1
+        if failure_stage == "session_agent" and creations == 1:
+            raise RuntimeError("session creation failed")
+        return SimpleNamespace(ainvoke=invoke)
+
+    monkeypatch.setattr(runtime, "create_agent", create_agent)
+    results = [Future(), Future()]
+    summary = logging.RequestSummary(
+        platform="Discord", correlation_id="first",
+    )
+    for account_id, result in zip(("first", "second"), results):
+        runtime.request_queue.put((
+            "session", "User", "question", "visitor",
+            float("nan") if failure_stage == "timestamp" and account_id == "first" else 1,
+            "channel", "Discord", account_id, None,
+            summary if account_id == "first" else None,
+            account_id, "local", result,
+        ))
+    runtime.request_queue.put(None)
+
+    token = runtime.request_correlation_id.set("dispatcher")
+    try:
+        if failure_stage == "cancel":
+            worker = asyncio.create_task(workflow())
+            try:
+                await asyncio.wait_for(started.wait(), timeout=1)
+            finally:
+                worker.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await worker
+        else:
+            await asyncio.wait_for(workflow(), timeout=1)
+            if failure_stage == "success":
+                assert results[0].result() == "answer"
+                assert creations == 1
+            else:
+                with pytest.raises(AgentExecutionError) as error:
+                    results[0].result()
+                assert isinstance(
+                    error.value.__cause__,
+                    ValueError if failure_stage == "timestamp" else RuntimeError,
+                )
+                assert summary.outcome == "error"
+            assert results[1].result() == "answer"
+        assert finished_contexts == [(None, "dispatcher", "unknown")]
+    finally:
+        runtime.request_correlation_id.reset(token)
 
 
 @pytest.mark.asyncio
