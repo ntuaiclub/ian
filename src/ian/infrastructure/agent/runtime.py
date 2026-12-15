@@ -42,7 +42,7 @@ from ian.application.agent import AgentExecutionError
 from ian.application.metrics import normalize_source_platform
 from ian.domain.injection import INJECTION_REJECTION_MSG, detect_prompt_injection
 from ian.domain.members import User
-from ian.domain.urls import URL_PLACEHOLDER, validate_urls_in_response
+from ian.domain.urls import validate_urls_in_response
 from ian.infrastructure.agent.callbacks import (
     DiscordLogCallbackHandler,
     extract_text_from_output,
@@ -79,17 +79,13 @@ from ian.utils.logging import (
 )
 
 
-def _validate_agent_response_urls(response: str, tool_results: list[str]) -> str:
-    return validate_urls_in_response(response, tool_results, prompt_text=SYS_PROMPT)
-
-
 loop_agent = None
 dispatcher_started = False
 dispatcher_lock = threading.Lock()
 dispatcher_future: Future | None = None
 dispatcher_thread: threading.Thread | None = None
 pending_requests: set[Future] = set()
-pending_requests_lock = threading.Lock()
+pending_requests_lock = threading.RLock()
 
 """
 MCP tools with single agent executor
@@ -292,7 +288,6 @@ async def run_agentic_workflow():
             # Both retry budgets include the initial attempt.
             MAX_URL_RETRIES = 2
             MAX_INVOKE_RETRIES = 3
-            FAKE_URL_PLACEHOLDER = URL_PLACEHOLDER
 
             agent_msg = None
             last_invoke_error = None
@@ -359,7 +354,7 @@ async def run_agentic_workflow():
                     agent_obj = new_agent
                     log_callback = DiscordLogCallbackHandler(summary)
 
-                # Retry responses containing the URL validation placeholder.
+                # Retry responses only when URL validation rejects a URL.
                 try:
                     for attempt in range(MAX_URL_RETRIES):
                         if attempt > 0:
@@ -447,12 +442,15 @@ async def run_agentic_workflow():
                                 all_tool_texts.append(extract_text_from_output(msg))
 
                         # Replace URLs not supported by tool output or the prompt.
-                        parsed_agent_response = _validate_agent_response_urls(
-                            parsed_agent_response, all_tool_texts
+                        parsed_agent_response, urls_rejected = (
+                            validate_urls_in_response(
+                                parsed_agent_response,
+                                all_tool_texts,
+                                prompt_text=SYS_PROMPT,
+                            )
                         )
 
-                        # Stop URL retries once no validation placeholder remains.
-                        if FAKE_URL_PLACEHOLDER not in parsed_agent_response:
+                        if not urls_rejected:
                             break
 
                     # A completed invocation needs no further invocation retries.
@@ -564,6 +562,8 @@ async def run_agentic_workflow():
 
 
 def _on_dispatcher_done(workflow: Future) -> None:
+    global dispatcher_started
+
     if workflow.cancelled():
         error = RuntimeError("Agent dispatcher was cancelled")
     else:
@@ -571,8 +571,22 @@ def _on_dispatcher_done(workflow: Future) -> None:
             "Agent dispatcher stopped before responding"
         )
     with pending_requests_lock:
+        if workflow is not dispatcher_future:
+            return
+        dispatcher_started = False
         requests = tuple(pending_requests)
         pending_requests.clear()
+        # Failed requests must never reach a replacement worker's tools.
+        sentinel = False
+        while True:
+            try:
+                queued_request = request_queue.get_nowait()
+            except Empty:
+                break
+            if queued_request is None:
+                sentinel = True
+        if sentinel:
+            request_queue.put(None)
     for request in requests:
         try:
             request.set_exception(error)
@@ -582,22 +596,30 @@ def _on_dispatcher_done(workflow: Future) -> None:
 
 
 def start_dispatcher(user_name: str, current_time):
-    """啟動事件循環線程（event-loop thread），首次呼叫時建立。"""
+    """Start a worker, reusing the event-loop thread after a worker failure."""
     global loop_agent, dispatcher_started, dispatcher_future, dispatcher_thread
 
     # 確保 log processor 已啟動
     start_log_processor()
 
-    with dispatcher_lock:
-        if dispatcher_started:
+    with dispatcher_lock, pending_requests_lock:
+        if dispatcher_future is not None and not dispatcher_future.done():
             return loop_agent
+        if dispatcher_future is not None:
+            # Its callback may still be waiting for this lock.
+            _on_dispatcher_done(dispatcher_future)
         try:
-            loop = asyncio.new_event_loop()
-            loop_agent = loop
-            t = threading.Thread(target=lambda: loop.run_forever(), daemon=True)
-            t.start()
-            dispatcher_thread = t
-            dispatcher_future = asyncio.run_coroutine_threadsafe(run_agentic_workflow(), loop)
+            if loop_agent is None:
+                loop = asyncio.new_event_loop()
+                loop_agent = loop
+                t = threading.Thread(target=lambda: loop.run_forever(), daemon=True)
+                t.start()
+                dispatcher_thread = t
+            dispatcher_future = asyncio.run_coroutine_threadsafe(
+                run_agentic_workflow(), loop_agent
+            )
+            # Registering on an already-completed Future invokes this inline.
+            dispatcher_started = True
             dispatcher_future.add_done_callback(_on_dispatcher_done)
             log_event(
                 "service_started",
@@ -605,7 +627,6 @@ def start_dispatcher(user_name: str, current_time):
                 status="running",
                 service="agent_dispatcher",
             )
-            dispatcher_started = True
             return loop_agent
         except Exception as error:
             log_event(

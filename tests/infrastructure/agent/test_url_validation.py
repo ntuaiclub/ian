@@ -20,13 +20,16 @@
 
 import asyncio
 import json
+from concurrent.futures import Future
+from queue import Queue
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
 from ian.domain.injection import INJECTION_REJECTION_MSG
-from ian.domain.urls import URL_PLACEHOLDER
-from ian.infrastructure.agent import runtime
-from ian.infrastructure.agent.runtime import _validate_agent_response_urls
+from ian.domain.urls import URL_PLACEHOLDER, validate_urls_in_response
+from ian.infrastructure.agent import runtime, sessions
 
 
 def test_agent_runtime_allows_prompt_and_tool_result_urls():
@@ -36,25 +39,96 @@ def test_agent_runtime_allows_prompt_and_tool_result_urls():
         "講義看 https://docs.example/slides 。"
     )
 
-    cleaned = _validate_agent_response_urls(
+    cleaned, rejected = validate_urls_in_response(
         response,
         tool_results=["講義連結：https://docs.example/slides"],
+        prompt_text=runtime.SYS_PROMPT,
     )
 
     assert "https://bit.ly/ntuai-1142-member" in cleaned
     assert "https://ntuai.dev/events" in cleaned
     assert "https://docs.example/slides" in cleaned
+    assert not rejected
 
 
 def test_agent_runtime_replaces_hallucinated_urls_without_prompt_wrappers():
-    cleaned = _validate_agent_response_urls(
+    cleaned, rejected = validate_urls_in_response(
         "社團網站 https://linktr.ee/ntuai ，假連結 https://fake.example/path",
         tool_results=[],
+        prompt_text=runtime.SYS_PROMPT,
     )
 
     assert "https://linktr.ee/ntuai" in cleaned
     assert "https://fake.example/path" not in cleaned
     assert URL_PLACEHOLDER in cleaned
+    assert rejected
+
+
+@pytest.mark.parametrize(
+    ("response", "expected_calls", "expected_response"),
+    [
+        (f"請重新索取 {URL_PLACEHOLDER}", 1, f"請重新索取 {URL_PLACEHOLDER}"),
+        ("HTTPS://unapproved.example/path", 2, "沒有可提供的連結"),
+        (
+            f"{URL_PLACEHOLDER} https://unapproved.example/path",
+            2,
+            "沒有可提供的連結",
+        ),
+    ],
+)
+def test_workflow_retries_only_when_url_validation_rejects(
+    monkeypatch, response, expected_calls, expected_response
+):
+    invoke = AsyncMock(
+        side_effect=[
+            {"messages": [SimpleNamespace(content=response)]},
+            {"messages": [SimpleNamespace(content="沒有可提供的連結")]},
+        ]
+    )
+    monkeypatch.setattr(runtime, "request_queue", Queue())
+    monkeypatch.setattr(sessions, "sessions", {})
+    monkeypatch.setattr(runtime, "add_log", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(runtime, "log_event", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(
+        runtime,
+        "_create_mcp_client",
+        lambda: SimpleNamespace(get_tools=AsyncMock(return_value=[])),
+    )
+    monkeypatch.setattr(
+        runtime,
+        "ChatGoogleGenerativeAI",
+        lambda **_kwargs: SimpleNamespace(with_fallbacks=lambda _models: object()),
+    )
+    monkeypatch.setattr(
+        runtime, "create_agent", lambda **_kwargs: SimpleNamespace(ainvoke=invoke)
+    )
+    result = Future()
+    runtime.request_queue.put(
+        (
+            "session-1",
+            "User",
+            "Question",
+            "visitor",
+            1.0,
+            "channel-1",
+            "Discord",
+            "account-1",
+            None,
+            None,
+            "correlation-1",
+            "discord",
+            result,
+        )
+    )
+    runtime.request_queue.put(None)
+
+    asyncio.run(runtime.run_agentic_workflow())
+
+    assert result.result(timeout=0) == expected_response
+    assert invoke.await_count == expected_calls
+    if expected_calls > 1:
+        retry_messages = invoke.await_args_list[1].args[0]["messages"]
+        assert "請勿自行編造或猜測任何網址連結" in retry_messages[1]["content"]
 
 
 def test_chat_with_agent_logs_blocked_request_without_private_content(
