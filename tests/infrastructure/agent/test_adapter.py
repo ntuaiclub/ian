@@ -19,7 +19,8 @@
 #
 
 import asyncio
-from concurrent.futures import Future
+import threading
+from concurrent.futures import Future, ThreadPoolExecutor
 from queue import Queue
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -485,6 +486,165 @@ def test_dispatcher_starts_once_without_accumulating_callbacks_across_event_loop
     register_callback.assert_called_once_with(runtime._on_dispatcher_done)
     assert not workflow.done()
     workflow.cancel()
+
+
+@pytest.mark.asyncio
+async def test_dispatcher_recovers_on_next_request_without_replaying_failed_requests(
+    monkeypatch,
+):
+    discover = threading.Event()
+    attempts = []
+    invoked = []
+    monkeypatch.setattr(runtime, "request_queue", Queue())
+    monkeypatch.setattr(runtime, "loop_agent", None)
+    monkeypatch.setattr(runtime, "dispatcher_started", False)
+    monkeypatch.setattr(runtime, "dispatcher_future", None)
+    monkeypatch.setattr(runtime, "dispatcher_thread", None)
+    monkeypatch.setattr(runtime, "pending_requests", set())
+    monkeypatch.setattr(sessions, "sessions", {})
+    monkeypatch.setattr(runtime, "start_log_processor", lambda: None)
+    monkeypatch.setattr(runtime, "check_and_update_usage", lambda _: True)
+    monkeypatch.setattr(runtime, "detect_prompt_injection", lambda _: False)
+    monkeypatch.setattr(runtime, "add_log", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(runtime, "log_event", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(
+        runtime, "ChatGoogleGenerativeAI",
+        lambda **_kwargs: SimpleNamespace(with_fallbacks=lambda _models: object()),
+    )
+
+    async def get_tools():
+        attempts.append("discover")
+        if len(attempts) == 1:
+            assert await asyncio.to_thread(discover.wait, 2)
+            raise ConnectionError("MCP startup failed")
+        return []
+
+    async def invoke(messages, config):
+        invoked.append(messages["messages"][0]["content"])
+        return {"messages": [SimpleNamespace(content="answer")]}
+
+    monkeypatch.setattr(
+        runtime, "_create_mcp_client", lambda: SimpleNamespace(get_tools=get_tools),
+    )
+    monkeypatch.setattr(
+        runtime, "create_agent", lambda **_kwargs: SimpleNamespace(ainvoke=invoke),
+    )
+    adapter = langgraph.LangGraphAgentAdapter(None, 0)
+    monkeypatch.setattr(
+        adapter, "_configure_logging",
+        lambda: SimpleNamespace(RequestSummary=lambda **_kwargs: SimpleNamespace(
+            fail=lambda _: None, emit=lambda: None, outcome="completed",
+        )),
+    )
+
+    def request(question):
+        return AgentRequest(
+            "test", "Test", question, "visitor", 1, "local", "Discord", "test",
+        )
+
+    first = asyncio.create_task(adapter.generate(request("failed first")))
+    second = asyncio.create_task(adapter.generate(request("failed second")))
+    loop = thread = None
+    try:
+        async def wait_for_queue():
+            while runtime.request_queue.qsize() != 2:
+                await asyncio.sleep(0)
+
+        await asyncio.wait_for(wait_for_queue(), timeout=2)
+        loop, thread = runtime.loop_agent, runtime.dispatcher_thread
+        initial_workflow = runtime.dispatcher_future
+        discover.set()
+        errors = await asyncio.wait_for(
+            asyncio.gather(first, second, return_exceptions=True), timeout=2,
+        )
+        assert all(isinstance(error, ConnectionError) for error in errors)
+        assert all(str(error) == "MCP startup failed" for error in errors)
+        assert not runtime.pending_requests
+        assert runtime.request_queue.empty()
+        assert invoked == []
+        await asyncio.sleep(0.01)
+        assert attempts == ["discover"]
+        assert runtime.dispatcher_future is initial_workflow
+
+        assert await asyncio.wait_for(
+            adapter.generate(request("healthy next")), timeout=2,
+        ) == "answer"
+        assert runtime.loop_agent is loop
+        assert runtime.dispatcher_thread is thread
+        assert runtime.dispatcher_future is not initial_workflow
+        assert invoked == ["[Name:Test Role:visitor] Message: healthy next"]
+        assert attempts == ["discover", "discover"]
+        executor_threads = tuple(loop._default_executor._threads)
+    finally:
+        discover.set()
+        await asyncio.gather(first, second, return_exceptions=True)
+        runtime.stop_dispatcher()
+
+    assert loop.is_closed()
+    assert not thread.is_alive()
+    assert all(not worker.is_alive() for worker in executor_threads)
+
+
+@pytest.mark.parametrize("delay_callback", [False, True])
+def test_dispatcher_restart_serializes_starts_and_ignores_stale_callbacks(
+    monkeypatch, delay_callback,
+):
+    failed, healthy = Future(), Future()
+    failed.set_exception(ConnectionError("MCP startup failed"))
+    callbacks = []
+    if delay_callback:
+        monkeypatch.setattr(failed, "add_done_callback", callbacks.append)
+    scheduled = []
+    real_schedule = asyncio.run_coroutine_threadsafe
+
+    def schedule(coroutine, loop):
+        coroutine.close()
+        scheduled.append(loop)
+        return failed if len(scheduled) == 1 else healthy
+
+    monkeypatch.setattr(runtime, "request_queue", Queue())
+    monkeypatch.setattr(runtime, "loop_agent", None)
+    monkeypatch.setattr(runtime, "dispatcher_started", False)
+    monkeypatch.setattr(runtime, "dispatcher_future", None)
+    monkeypatch.setattr(runtime, "dispatcher_thread", None)
+    monkeypatch.setattr(runtime, "pending_requests", set())
+    monkeypatch.setattr(runtime, "start_log_processor", lambda: None)
+    monkeypatch.setattr(runtime, "log_event", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(runtime.asyncio, "run_coroutine_threadsafe", schedule)
+    loop = runtime.start_dispatcher("Test", {})
+    thread = runtime.dispatcher_thread
+    try:
+        assert runtime.dispatcher_started is delay_callback
+        with ThreadPoolExecutor(max_workers=8) as callers:
+            starts = list(callers.map(
+                lambda _: runtime.start_dispatcher("Test", {}), range(16),
+            ))
+        assert all(start is loop for start in starts)
+        assert runtime.dispatcher_thread is thread
+        assert scheduled == [loop, loop]
+        assert runtime.dispatcher_future is healthy
+        assert runtime.dispatcher_started
+
+        pending = Future()
+        runtime.pending_requests.add(pending)
+        runtime.request_queue.put(("new request", pending))
+        if delay_callback:
+            callbacks[0](failed)
+        else:
+            runtime._on_dispatcher_done(failed)
+        assert not pending.done()
+        assert runtime.request_queue.qsize() == 1
+        assert runtime.dispatcher_started
+        healthy.cancel()
+        with pytest.raises(RuntimeError, match="cancelled"):
+            pending.result()
+        assert runtime.request_queue.empty()
+    finally:
+        monkeypatch.setattr(runtime.asyncio, "run_coroutine_threadsafe", real_schedule)
+        runtime.stop_dispatcher()
+
+    assert loop.is_closed()
+    assert not thread.is_alive()
 
 
 @pytest.mark.asyncio
