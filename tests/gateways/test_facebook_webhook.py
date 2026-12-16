@@ -278,36 +278,74 @@ def test_process_message_task_records_reply_without_changing_delivery(
 
 
 @pytest.mark.parametrize(
-    ("status_code", "expected_event", "expected_status"),
+    ("result", "expected_event", "expected_status", "expected_level"),
     [
-        pytest.param(200, "reply_sent", "success", id="success"),
-        pytest.param(500, "external_send_failure", "failure", id="http-failure"),
+        pytest.param(200, "reply_sent", "success", "info", id="success"),
+        pytest.param(204, "external_send_failure", "failure", "warning", id="no-content"),
+        pytest.param(500, "external_send_failure", "failure", "warning", id="http-failure"),
+        pytest.param("timeout", "external_send_failure", "error", "error", id="timeout"),
     ],
 )
-def test_send_message_emits_correlated_redacted_result(
-    monkeypatch, capsys, status_code, expected_event, expected_status
+@pytest.mark.parametrize("reaction", [False, True], ids=["message", "reaction"])
+def test_delivery_emits_correlated_redacted_result(
+    monkeypatch, capsys, result, expected_event, expected_status, expected_level, reaction
 ):
-    monkeypatch.setattr(
-        facebook_webhook.requests,
-        "post",
-        lambda *_args, **_kwargs: SimpleNamespace(
-            status_code=status_code,
-            text="private response body",
+    token = "private-access-token"
+    monkeypatch.setattr(facebook_webhook, "PAGE_ACCESS_TOKEN", token)
+    post = Mock(
+        return_value=SimpleNamespace(status_code=result, text="private response body"),
+        side_effect=(
+            facebook_webhook.requests.exceptions.Timeout(f"private detail {token}")
+            if result == "timeout" else None
         ),
     )
+    monkeypatch.setattr(facebook_webhook.requests, "post", post)
 
-    delivered = facebook_webhook.send_message(
-        "sender-1", "private reply", correlation_id="sha256:correlation"
+    payload = {"recipient": {"id": "sender-1"}}
+    if reaction:
+        delivered = facebook_webhook.send_reaction(
+            "sender-1", "mid-1", "🙏", correlation_id="sha256:correlation"
+        )
+        payload.update(
+            sender_action="react",
+            payload={"message_id": "mid-1", "reaction": "🙏"},
+        )
+    else:
+        delivered = facebook_webhook.send_message(
+            "sender-1", "private reply", correlation_id="sha256:correlation"
+        )
+        payload["message"] = {"text": "private reply"}
+
+    post.assert_called_once_with(
+        f"https://graph.facebook.com/v18.0/me/messages?access_token={token}",
+        headers={"Content-Type": "application/json"},
+        json=payload,
+        timeout=10,
     )
 
-    assert delivered is (status_code == 200)
+    assert delivered is (result == 200)
     entry = json.loads(capsys.readouterr().err)
     assert entry["event"] == expected_event
     assert entry["status"] == expected_status
+    assert entry["level"] == expected_level
     assert entry["correlation_id"] == "sha256:correlation"
-    assert "sender-1" not in json.dumps(entry)
-    assert "private reply" not in json.dumps(entry)
-    assert "private response body" not in json.dumps(entry)
+    assert entry["recipient_id"] == facebook_webhook.hash_identifier("sender-1")
+    assert entry.get("message_id") == (
+        facebook_webhook.hash_identifier("mid-1") if reaction else None
+    )
+    operation = "send_reaction" if reaction else "send_message"
+    assert entry.get("operation") == (operation if result != 200 else None)
+    assert entry.get("reply_type") == ("reaction" if reaction and result == 200 else None)
+    assert entry.get("error_type") == ("Timeout" if result == "timeout" else None)
+    assert entry.get("http_status") == (result if result in (204, 500) else None)
+    serialized = json.dumps(entry)
+    assert "payload" not in entry
+    assert "sender_action" not in entry
+    for private_value in (
+        "sender-1", "mid-1", "private reply", "private response body",
+        "private detail", token,
+    ):
+        assert private_value not in serialized
 
 
 @pytest.mark.parametrize("failure", [500, "connection"])
