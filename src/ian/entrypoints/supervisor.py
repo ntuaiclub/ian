@@ -135,6 +135,7 @@ def serve_all(
                         return_code=returncode,
                     )
                     return returncode
+
             sleep(1)
     except KeyboardInterrupt:
         log_event(

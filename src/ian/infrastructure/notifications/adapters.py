@@ -43,13 +43,16 @@ def call_with_rate_limit_retry(
         response = call()
         if response.status_code != 429 or attempt == max_attempts - 1:
             return response
+
         headers = getattr(response, "headers", {}) or {}
         retry_after = headers.get("Retry-After")
         try:
             delay = float(retry_after) if retry_after is not None else 2**attempt
         except (TypeError, ValueError):
             delay = 2**attempt
+
         time.sleep(max(delay, 0))
+
     raise RuntimeError("unreachable retry loop")
 
 
@@ -103,6 +106,7 @@ class PlatformNotificationSender:
                 http_status=message_response.status_code,
             )
             return False
+
         log_event(
             "discord_dm_delivery",
             "notifications",
@@ -118,6 +122,7 @@ class PlatformNotificationSender:
     def send_facebook_message(self, account_id: str, text: str) -> bool:
         if not self.page_access_token:
             return False
+
         try:
             response = call_with_rate_limit_retry(
                 lambda: requests.post(
@@ -154,6 +159,7 @@ class PlatformNotificationSender:
     def send_line_message(self, account_id: str, text: str) -> bool:
         if not self.line_channel_access_token:
             return False
+
         try:
             response = call_with_rate_limit_retry(
                 lambda: requests.post(
@@ -273,4 +279,5 @@ class DiscordOperationalNotifier:
     async def send_log(self, message: str) -> None:
         if not self.bot_token or not self.log_channel_id:
             return
+
         await self.send_channel(self.log_channel_id, message)

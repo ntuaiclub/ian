@@ -33,6 +33,7 @@ def extract_urls(text: str) -> set[str]:
 def parse_no_response(text: str) -> tuple[bool, str | None]:
     if "NO_RESPONSE" not in text:
         return False, None
+
     match = re.search(r"\[NO_RESPONSE(?::(.+?))?\]", text)
     if match:
         return True, match.group(1) or None
@@ -49,6 +50,7 @@ def _url_parts(url: str) -> tuple[str, str, int, str, str, str] | None:
             or parsed.password is not None
         ):
             return None
+
         port = parsed.port
         return (
             parsed.scheme,
@@ -71,6 +73,7 @@ def validate_urls_in_response(
     allowed_urls = extract_urls(prompt_text)
     for result in tool_results:
         allowed_urls.update(extract_urls(result))
+
     allowed_parts = {
         parts for url in allowed_urls if (parts := _url_parts(url)) is not None
     }
@@ -91,6 +94,7 @@ def validate_urls_in_response(
             for allowed in allowed_parts
         ):
             return url
+
         rejected = True
         return URL_PLACEHOLDER
 

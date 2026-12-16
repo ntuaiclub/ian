@@ -99,6 +99,7 @@ def build_application(
             config.NTUAI_MCP_API_KEY,
             config.NTUAI_MCP_TIMEOUT_SECONDS,
         )
+
     if rag_adapter is None:
         rag_adapter = HybridRagAdapter()
     if chat_history_writer is None:

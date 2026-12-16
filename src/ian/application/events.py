@@ -58,6 +58,7 @@ class EventService:
     ) -> list[Event]:
         start = datetime.combine(target_date, time.min, tzinfo=TZ_TPE)
         end = start + timedelta(days=1)
+
         events = await self.repository.list_published(
             starts_at_or_after=start,
             starts_before=end,
@@ -73,6 +74,7 @@ class EventService:
         normalized = query.strip().casefold()
         if not normalized:
             return await self.list_upcoming_events(viewer_tier)
+
         events = await self.repository.list_published()
         return [
             event
@@ -100,6 +102,7 @@ class EventService:
         local_start = event.startDate.astimezone(TZ_TPE)
         local_end = event.endDate.astimezone(TZ_TPE)
         weekdays = ("週一", "週二", "週三", "週四", "週五", "週六", "週日")
+
         lines = [
             event.title,
             f"日期：{local_start:%Y-%m-%d} {weekdays[local_start.weekday()]}",
@@ -113,6 +116,7 @@ class EventService:
             ("內容", lexical_to_text(event.content)),
         )
         lines.extend(f"{label}：{value}" for label, value in fields if value)
+
         flags = []
         if event.enableLivestream:
             flags.append("提供直播")
@@ -120,10 +124,12 @@ class EventService:
             flags.append("預計錄影")
         if flags:
             lines.append(f"活動資訊：{' / '.join(flags)}")
+
         if event.nonMemberFee is not None:
             lines.append(f"非社員費用：{event.nonMemberFee}")
         if event.onlineURL:
             lines.append(f"線上連結：{event.onlineURL}")
+
         lines.extend(
             f"講義：{material.label} {material.url}" for material in event.materials
         )
@@ -132,6 +138,7 @@ class EventService:
         lines.extend(f"照片：{media.url}" for media in event.eventMedia)
         if event.notes:
             lines.append(f"備註：{event.notes}")
+
         return "\n".join(lines)
 
     @classmethod

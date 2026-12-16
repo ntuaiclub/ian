@@ -87,6 +87,7 @@ class MemberService:
         normalized_account_id = account_id.strip()
         if not normalized_account_id:
             return None
+
         return await self.repository.find_user_by_platform(
             parsed_platform,
             normalized_account_id,
@@ -96,6 +97,7 @@ class MemberService:
         normalized = normalize_email(email)
         if not normalized or "@" not in normalized:
             return None
+
         return await self.repository.find_user_by_email(normalized)
 
     async def get_member_role(
@@ -148,6 +150,7 @@ class MemberService:
             parsed_platform = Platform.parse(platform)
         except MemberDataError as error:
             return OperationResult(False, str(error))
+
         normalized_account_id = account_id.strip()
         if not normalized_account_id:
             return OperationResult(False, "無法取得您的帳號 ID")
@@ -189,6 +192,7 @@ class MemberService:
         )
         if getattr(updated, field) != normalized_account_id:
             return OperationResult(False, "平台帳號更新後驗證失敗，請稍後再試。")
+
         return OperationResult(
             True,
             f"綁定成功！已將您的 {parsed_platform.value} 帳號綁定為{updated.member_role()}「{updated.name}」。",
@@ -225,6 +229,7 @@ class MemberService:
         )
         if updated.subscribe != normalized:
             return OperationResult(False, "訂閱更新後驗證失敗，請稍後再試。")
+
         if normalized is None:
             return OperationResult(True, "已取消所有通知訂閱。")
         return OperationResult(True, f"訂閱設定已更新：{normalized}")
@@ -247,6 +252,7 @@ class MemberService:
         )
         if updated.personal_prompt != stored_value:
             return OperationResult(False, "個人備註更新後驗證失敗，請稍後再試。")
+
         return OperationResult(True, "已更新使用者個人備註。")
 
     async def list_reminder_recipients(
@@ -281,6 +287,7 @@ class MemberService:
         except Exception:
             self.metrics.record_member_operation("load", "failure")
             raise
+
         self.metrics.record_member_operation(
             "load",
             "success",

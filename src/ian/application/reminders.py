@@ -99,7 +99,9 @@ class DailyReminderService:
                 success = await self.sender.send(recipient, message)
             except Exception:
                 success = False
+
             delivery.record(recipient, success)
+
             platform = "facebook" if recipient.platform.value == "fb" else recipient.platform.value
             self.metrics.record_reminder_notification(
                 platform,

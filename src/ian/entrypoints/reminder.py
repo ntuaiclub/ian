@@ -34,6 +34,7 @@ _FAILURE_NOTIFICATIONS = {
     "load_events": "FAILED to load event data",
     "load_members": "FAILED to load member data",
 }
+
 application = get_application()
 reminder_service = application.reminders
 operational_notifier = application.operational_notifications
@@ -49,6 +50,7 @@ def _run_coroutine(
     except RuntimeError:
         asyncio.run(coroutine_factory())
         return
+
     raise RuntimeError("synchronous reminder entrypoint called from an async context")
 
 
@@ -75,6 +77,7 @@ def seconds_until_next_run(
     target = current.replace(hour=hour, minute=minute, second=0, microsecond=0)
     if current >= target:
         target += timedelta(days=1)
+
     return (target - current).total_seconds()
 
 
@@ -179,8 +182,10 @@ async def _run_once(target_date: str | None = None, dry: bool = False) -> None:
         delivery = result.delivery
         if delivery is None:
             raise RuntimeError("completed reminder result requires delivery data")
+
         members_notified = delivery.sent_count
         outcome = "failure" if delivery.failed_count else "success"
+
         event_titles = ", ".join(result.event_titles)
         summary = (
             f"```\n"
@@ -192,6 +197,7 @@ async def _run_once(target_date: str | None = None, dry: bool = False) -> None:
             f"Total deliveries: {delivery.sent_count}\n"
             f"```"
         )
+
         log_event(
             "job_completed",
             "reminder_runner",
@@ -225,6 +231,7 @@ async def _daemon_loop() -> None:
         status="running",
         service="reminder_daemon",
     )
+
     while True:
         wait = seconds_until_next_run(hour=REMINDER_HOUR, minute=REMINDER_MINUTE)
         next_run = datetime.now(TZ_TPE) + timedelta(seconds=wait)
@@ -236,7 +243,9 @@ async def _daemon_loop() -> None:
             wait_seconds=wait,
             next_run=next_run.isoformat(),
         )
+
         await asyncio.sleep(wait)
+
         try:
             await _run_once()
         except Exception as e:

@@ -40,6 +40,7 @@ from ian.utils.logging import elapsed_ms, hash_identifier, log_event
 
 line_bot_api = LineBotApi(LINE_CHANNEL_ACCESS_TOKEN)
 line_handler = WebhookHandler(LINE_CHANNEL_SECRET)
+
 application = get_application()
 agent_service = application.agent
 chat_history_service = application.chat_history
@@ -102,6 +103,7 @@ async def _reply_or_push_message(
 ) -> bool:
     correlation_id = hash_identifier(reply_token)
     delivery_status = "success"
+
     try:
         await asyncio.to_thread(line_bot_api.reply_message, reply_token, messages)
     except Exception as reply_error:
@@ -118,6 +120,7 @@ async def _reply_or_push_message(
             operation="reply_message",
             error=reply_error,
         )
+
         try:
             await asyncio.to_thread(line_bot_api.push_message, chat_id, messages)
         except Exception as push_error:
@@ -194,6 +197,7 @@ def handle_line_message(event):
             observation.finish("rejected")
         finally:
             observation.finish("error")
+
         return
 
     observation = GatewayRequest(metrics_service, "line")
@@ -230,6 +234,7 @@ async def process_line_message_task(
     observation = observation or GatewayRequest(metrics_service, "line")
     correlation_id = hash_identifier(reply_token)
     started_at = time.monotonic()
+
     try:
         observation.stage = "identity"
         await _send_loading_indicator(chat_id, correlation_id)
@@ -308,6 +313,7 @@ async def process_line_message_task(
             agent_result.outcome,
             failure_stage="agent" if agent_result.reason == "error" else None,
         )
+
         await asyncio.to_thread(
             chat_history_service.record,
             platform=Platform.LINE,

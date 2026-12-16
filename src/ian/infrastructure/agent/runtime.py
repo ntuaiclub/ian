@@ -124,6 +124,7 @@ async def _correlate_mcp_tool(
     headers["X-Ian-Platform"] = request_platform.get()
     if correlation_id:
         headers["X-Correlation-ID"] = correlation_id
+
     return await handler(request.override(headers=headers))
 
 
@@ -141,6 +142,7 @@ def _create_mcp_client() -> MultiServerMCPClient:
         name: {**connection, "auth": auth}
         for name, connection in mcp_config.items()
     }
+
     return MultiServerMCPClient(
         connections, tool_interceptors=[_correlate_mcp_tool]
     )
@@ -351,6 +353,7 @@ async def run_agentic_workflow():
                     )
                     with sessions_lock:
                         set_session_agent(session_id, new_agent, memory)
+
                     agent_obj = new_agent
                     log_callback = DiscordLogCallbackHandler(summary)
 
@@ -427,6 +430,7 @@ async def run_agentic_workflow():
                                     text_parts.append(item["text"])
                                 elif isinstance(item, str):
                                     text_parts.append(item)
+
                             parsed_agent_response = "".join(text_parts)
                         elif (
                             isinstance(raw_content, dict) and "text" in raw_content
@@ -536,6 +540,7 @@ async def run_agentic_workflow():
             # Reset incomplete tool-call history so later requests can recover.
             if summary is not None:
                 summary.fail(error_msg)
+
             with sessions_lock:
                 reset_session_agent(session_id, user_name)
 
@@ -558,6 +563,7 @@ async def run_agentic_workflow():
         queued_request = await asyncio.to_thread(request_queue.get)
         if queued_request is None:
             break
+
         await process_request(queued_request)
 
 
@@ -570,12 +576,15 @@ def _on_dispatcher_done(workflow: Future) -> None:
         error = workflow.exception() or RuntimeError(
             "Agent dispatcher stopped before responding"
         )
+
     with pending_requests_lock:
         if workflow is not dispatcher_future:
             return
+
         dispatcher_started = False
         requests = tuple(pending_requests)
         pending_requests.clear()
+
         # Failed requests must never reach a replacement worker's tools.
         sentinel = False
         while True:
@@ -583,10 +592,13 @@ def _on_dispatcher_done(workflow: Future) -> None:
                 queued_request = request_queue.get_nowait()
             except Empty:
                 break
+
             if queued_request is None:
                 sentinel = True
+
         if sentinel:
             request_queue.put(None)
+
     for request in requests:
         try:
             request.set_exception(error)
@@ -608,6 +620,7 @@ def start_dispatcher(user_name: str, current_time):
         if dispatcher_future is not None:
             # Its callback may still be waiting for this lock.
             _on_dispatcher_done(dispatcher_future)
+
         try:
             if loop_agent is None:
                 loop = asyncio.new_event_loop()
@@ -615,9 +628,11 @@ def start_dispatcher(user_name: str, current_time):
                 t = threading.Thread(target=lambda: loop.run_forever(), daemon=True)
                 t.start()
                 dispatcher_thread = t
+
             dispatcher_future = asyncio.run_coroutine_threadsafe(
                 run_agentic_workflow(), loop_agent
             )
+
             # Registering on an already-completed Future invokes this inline.
             dispatcher_started = True
             dispatcher_future.add_done_callback(_on_dispatcher_done)
@@ -644,7 +659,9 @@ async def _shutdown_dispatcher() -> None:
     tasks = asyncio.all_tasks() - {asyncio.current_task()}
     for task in tasks:
         task.cancel()
+
     await asyncio.gather(*tasks, return_exceptions=True)
+
     loop = asyncio.get_running_loop()
     await loop.shutdown_asyncgens()
     await loop.shutdown_default_executor()
@@ -653,9 +670,11 @@ async def _shutdown_dispatcher() -> None:
 def stop_dispatcher() -> None:
     """Stop the dispatcher owned by a local chat process."""
     global loop_agent, dispatcher_started, dispatcher_future, dispatcher_thread
+
     with dispatcher_lock:
         if loop_agent is None:
             return
+
         # Release an executor thread waiting on the blocking queue before joining it.
         request_queue.put(None)
         try:
@@ -668,16 +687,19 @@ def stop_dispatcher() -> None:
                 dispatcher_thread.join(timeout=10)
                 if dispatcher_thread.is_alive():
                     raise RuntimeError("Agent dispatcher did not stop")
+
             loop_agent.close()
             loop_agent = None
             dispatcher_started = False
             dispatcher_future = None
             dispatcher_thread = None
+
             while True:
                 try:
                     queued_request = request_queue.get_nowait()
                 except Empty:
                     break
+
                 if queued_request is not None and not queued_request[-1].done():
                     queued_request[-1].cancel()
 
@@ -750,11 +772,13 @@ async def chat_with_agent(
         account_id=account_id,
         message_length=len(question),
     )
+
     try:
         with pending_requests_lock:
             if dispatcher_future is not None and dispatcher_future.done():
                 dispatcher_future.result()
                 raise RuntimeError("Agent dispatcher stopped before responding")
+
             pending_requests.add(fut)
             request_queue.put(
                 (
@@ -773,6 +797,7 @@ async def chat_with_agent(
                     fut,
                 )
             )
+
         return await asyncio.wrap_future(fut)
     finally:
         with pending_requests_lock:

@@ -68,6 +68,7 @@ class DeliveryReport:
     def status(self) -> str:
         return "success" if self.failed_count == 0 else "partial_failure"
 
+
 async def deliver_message(
     sender: NotificationSender,
     recipients: list[ReminderRecipient],
@@ -79,5 +80,7 @@ async def deliver_message(
             success = await sender.send(recipient, message)
         except Exception:
             success = False
+
         report.record(recipient, success)
+
     return report

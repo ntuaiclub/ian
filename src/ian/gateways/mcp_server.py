@@ -70,6 +70,7 @@ operational_notifier = application.operational_notifications
 rag_service = application.rag
 health_service = application.health
 metrics_service = application.metrics
+
 McpToolOutcome = Literal["success", "failure", "error", "rejected", "not_ready"]
 _ToolParams = ParamSpec("_ToolParams")
 _ToolResult = TypeVar("_ToolResult")
@@ -85,6 +86,7 @@ class McpCallerMiddleware:
         if scope["type"] != "http" or scope["path"] in {"/health", "/ready"}:
             await self.app(scope, receive, send)
             return
+
         try:
             scheme, _, token = Headers(scope=scope).get("authorization", "").partition(" ")
             if scheme.lower() != "bearer" or not token:
@@ -129,6 +131,7 @@ def _instrument_mcp_tool(
         ) -> _ToolResult:
             started_at = time.monotonic()
             token = _mcp_tool_outcome.set("success")
+
             context = request_ctx.get(None)
             http_request = context.request if context is not None else None
             correlation_token = request_correlation_id.set(
@@ -136,6 +139,7 @@ def _instrument_mcp_tool(
                 if http_request is not None
                 else None
             )
+
             source_platform = (
                 http_request.headers.get("X-Ian-Platform", "unknown")
                 if http_request is not None else "unknown"
@@ -143,6 +147,7 @@ def _instrument_mcp_tool(
             valid_platform = source_platform in SOURCE_PLATFORMS
             source_platform = source_platform if valid_platform else "unknown"
             platform_token = request_platform.set(source_platform)
+
             try:
                 require_caller()
                 if not valid_platform:
@@ -152,6 +157,7 @@ def _instrument_mcp_tool(
                         level="warning",
                         reason="invalid_source_platform",
                     )
+
                 return await function(*args, **kwargs)
             except CallerIdentityError:
                 _mcp_tool_outcome.set("rejected")
@@ -238,6 +244,7 @@ async def event_retriever(
             viewer_tier=int(tier),
             query_length=len(query),
         )
+
         events = await event_service.search_events(query, int(tier))
         return event_service.format_events(events) if events else "未找到可查看的活動資訊。"
     except Exception as error:
@@ -379,6 +386,7 @@ async def bind_email(email: str) -> str:
 
         if not result.success:
             _mcp_tool_outcome.set("rejected")
+
         return result.message
     except Exception as e:
         _log_mcp_tool_failure(
@@ -417,6 +425,7 @@ async def update_subscribe(
 
         if not result.success:
             _mcp_tool_outcome.set("rejected")
+
         return result.message
     except Exception as e:
         _log_mcp_tool_failure(
@@ -447,6 +456,7 @@ async def update_personal_prompt(
     """
     caller = require_caller()
     platform, account_id = caller.platform, caller.account_id
+
     try:
         result = await member_service.update_personal_prompt(
             platform, account_id, personal_prompt
@@ -454,6 +464,7 @@ async def update_personal_prompt(
 
         if not result.success:
             _mcp_tool_outcome.set("rejected")
+
         return result.message
     except Exception as e:
         _log_mcp_tool_failure(
@@ -497,6 +508,7 @@ async def notify_members(
                 event_id,
                 note,
             )
+
             delivery = result.delivery
             if delivery.failed_count:
                 _mcp_tool_outcome.set("failure")
@@ -565,6 +577,7 @@ def configure_health_routes() -> None:
 def create_mcp_app() -> Starlette:
     validate_mcp_secret(MCP_AUTH_SECRET)
     configure_health_routes()
+
     app = mcp.streamable_http_app()
     app.add_middleware(McpCallerMiddleware, secret=MCP_AUTH_SECRET)
     return app

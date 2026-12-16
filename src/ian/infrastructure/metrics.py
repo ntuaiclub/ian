@@ -144,6 +144,7 @@ class OpenTelemetryMetricSink:
                 }[kind]
                 instrument = factory(name, unit=unit, description=description)
                 self._instruments[name] = instrument
+
         return instrument
 
     def increment(
@@ -205,6 +206,7 @@ def configure_metrics(
 ) -> MeterProvider:
     """Configure one process-wide provider without requiring a backend."""
     global _in_memory_reader, _meter_provider
+
     if _meter_provider is not None:
         return _meter_provider
 
@@ -215,6 +217,7 @@ def configure_metrics(
             "service.namespace": "ian",
         }
     )
+
     if normalized_exporter == "none":
         _in_memory_reader = InMemoryMetricReader()
         readers = [_in_memory_reader]

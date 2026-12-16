@@ -176,6 +176,7 @@ class PayloadMcpMemberRepository:
             where = {"id": {"equals": user_id}}
         if where is not None:
             arguments["where"] = json.dumps(where, separators=(",", ":"))
+
         documents = await self._call_documents("findUsers", arguments)
         return self._parse_users(documents)
 
@@ -183,6 +184,7 @@ class PayloadMcpMemberRepository:
         page = 1
         limit = 100
         result: list[Membership] = []
+
         while True:
             arguments: dict[str, Any] = {
                 "depth": 0,
@@ -195,16 +197,20 @@ class PayloadMcpMemberRepository:
                     {"user": {"equals": user_id}},
                     separators=(",", ":"),
                 )
+
             documents = await self._call_documents("findMemberships", arguments)
             memberships = self._parse_memberships(documents)
             result.extend(memberships)
+
             if len(memberships) < limit:
                 return result
+
             page += 1
 
     async def _with_memberships(self, user: User | None) -> User | None:
         if user is None:
             return None
+
         memberships = await self.list_memberships(user.id)
         return user.model_copy(update={"memberships": memberships})
 
@@ -238,16 +244,20 @@ class PayloadMcpMemberRepository:
         page = 1
         limit = 100
         users: list[User] = []
+
         while True:
             batch = await self._find_users(limit=limit, page=page)
             users.extend(batch)
+
             if len(batch) < limit:
                 break
+
             page += 1
 
         memberships_by_user: dict[int, list[Membership]] = defaultdict(list)
         for membership in await self.list_memberships():
             memberships_by_user[membership.user].append(membership)
+
         return [
             user.model_copy(
                 update={"memberships": memberships_by_user.get(user.id, [])}
@@ -265,12 +275,14 @@ class PayloadMcpMemberRepository:
             raise MemberRepositoryError(
                 f"unsupported user update fields: {', '.join(invalid)}"
             )
+
         arguments: dict[str, Any] = {
             "id": user_id,
             "depth": 0,
             "select": json.dumps(USER_SELECT, separators=(",", ":")),
             **fields,
         }
+
         transport_error: MemberTransportError | None = None
         try:
             await self._call_documents("updateUsers", arguments)
@@ -288,8 +300,10 @@ class PayloadMcpMemberRepository:
                 reason="updated_user_missing",
             )
             raise MemberSchemaError("updated user could not be read back")
+
         if transport_error is not None and any(
             getattr(updated, field) != value for field, value in fields.items()
         ):
             raise transport_error
+
         return updated

@@ -67,6 +67,7 @@ class MemberNotificationService:
         note: str = "",
     ) -> EventNotificationResult:
         await self._require_staff(platform, account_id)
+
         event = await self.events.get_published_event_for_staff(event_id)
         if event is None:
             raise EventNotFoundError(event_id)
@@ -76,9 +77,11 @@ class MemberNotificationService:
             for recipient in await self.members.list_reminder_recipients()
             if self.events.can_access(event, int(recipient.tier))
         ]
+
         message = self.events.format_event(event)
         if note.strip():
             message += f"\n\n附註：{note.strip()}"
+
         delivery = await deliver_message(self.sender, recipients, message)
         return EventNotificationResult(event, delivery)
 

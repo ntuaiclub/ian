@@ -94,6 +94,7 @@ class AgentService:
                 response = await self.adapter.generate(request)
             except AgentExecutionError as error:
                 return AgentResult(text=str(error), should_reply=True, reason="error")
+
             is_no_response, reaction_emoji = parse_no_response(response)
             reason = (
                 "rejected" if response == INJECTION_REJECTION_MSG

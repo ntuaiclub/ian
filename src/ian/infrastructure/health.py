@@ -54,6 +54,7 @@ class PayloadMcpReadinessProbe:
 
     async def check(self) -> tuple[ReadinessCheck, ...]:
         started_at = time.monotonic()
+
         try:
             async with asyncio.timeout(self.timeout_seconds):
                 tools = await self.caller.list_tools()
@@ -66,6 +67,7 @@ class PayloadMcpReadinessProbe:
 
         ready = MEMBER_DATA_TOOLS.union(COURSE_DATA_TOOLS).issubset(tools)
         self._record_check(started_at, "ready" if ready else "not_ready")
+
         return (
             self._tool_check("member_data", MEMBER_DATA_TOOLS, tools),
             self._tool_check("course_data", COURSE_DATA_TOOLS, tools),
@@ -117,6 +119,7 @@ class RagReadinessProbe:
             "ready" if initialized else "not_ready",
             time.monotonic() - started_at,
         )
+
         return (
             ReadinessCheck(
                 "rag",
@@ -224,6 +227,7 @@ class PlatformReadinessProbe:
                 configuration.staff_notification_channel_configured,
             )
         )
+
         duration = time.monotonic() - started_at
         for dependency, ready in (
             ("facebook", configuration.facebook_configured),
@@ -235,6 +239,7 @@ class PlatformReadinessProbe:
                 "ready" if ready else "not_ready",
                 duration,
             )
+
         return (
             ReadinessCheck(
                 "platforms",
