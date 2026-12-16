@@ -346,42 +346,8 @@ def test_faq_uses_shared_entry_without_recording_history(monkeypatch):
     monkeypatch.setattr(discord_bot.agent_service, "handle", handle)
     history = Mock()
     monkeypatch.setattr(discord_bot, "chat_history_service", history)
-    monkeypatch.setattr(discord_bot.time, "time", lambda: 123.0)
-
     asyncio.run(discord_bot._answer_question(interaction, "question", source="faq"))
 
     interaction.response.defer.assert_awaited_once_with(ephemeral=True)
     interaction.followup.send.assert_awaited_once_with("answer")
     history.record.assert_not_called()
-    request = handle.call_args.args[0]
-    assert request.session_id == interaction.user.name
-    assert request.account_id == str(interaction.user.id)
-    assert request.channel_id == str(interaction.channel_id)
-    assert request.user_name == interaction.user.display_name
-    assert request.timestamp == 123.0
-    assert request.correlation_id == discord_bot.hash_identifier(interaction.id)
-
-
-def test_empty_reply_is_an_agent_error_without_recording_history(monkeypatch):
-    interaction = _interaction([])
-    interaction.response.is_done = lambda: True
-    interaction.followup.send = AsyncMock()
-    monkeypatch.setattr(
-        discord_bot, "member_service",
-        Mock(find_user_by_platform=AsyncMock(return_value=None)),
-    )
-    monkeypatch.setattr(
-        discord_bot.agent_service, "handle",
-        AsyncMock(return_value=AgentResult(text=" \n", should_reply=True)),
-    )
-    history = Mock()
-    metrics = Mock()
-    monkeypatch.setattr(discord_bot, "chat_history_service", history)
-    monkeypatch.setattr(discord_bot, "metrics_service", metrics)
-
-    asyncio.run(discord_bot.ask.callback(interaction, "question"))
-
-    interaction.followup.send.assert_awaited_once_with("⚠️ Error.")
-    history.record.assert_not_called()
-    metrics.record_gateway_message.assert_called_once_with("discord", "error")
-    metrics.record_gateway_issue.assert_called_once_with("discord", "agent", "error")

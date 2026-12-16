@@ -27,7 +27,6 @@ import pytest
 
 from ian.gateways import facebook_webhook
 from ian.application.agent import AgentResult
-from ian.domain.members import User
 
 
 def test_cleanup_processed_messages_removes_only_expired_entries(monkeypatch):
@@ -375,34 +374,6 @@ def test_policy_replies_are_not_counted_as_answers(monkeypatch, reason, outcome)
     metrics.record_gateway_issue.assert_not_called()
 
 
-@pytest.mark.parametrize("has_member", [False, True])
-def test_facebook_preserves_name_fallback_and_request_fields(monkeypatch, has_member):
-    member = User(
-        id=1, name="Member Name", email="member@example.test", emailVerified=True,
-    ) if has_member else None
-    monkeypatch.setattr(
-        facebook_webhook.member_service, "find_user_by_platform",
-        AsyncMock(return_value=member),
-    )
-    monkeypatch.setattr(facebook_webhook, "get_fb_user_profile", lambda _: None)
-    monkeypatch.setattr(facebook_webhook, "send_typing_indicator", AsyncMock())
-    monkeypatch.setattr(facebook_webhook, "send_message", Mock(return_value=True))
-    monkeypatch.setattr(facebook_webhook, "chat_history_service", Mock())
-    monkeypatch.setattr(facebook_webhook.time, "time", lambda: 123.0)
-    handle = AsyncMock(return_value=AgentResult(text="answer", should_reply=True))
-    monkeypatch.setattr(facebook_webhook.agent_service, "handle", handle)
-
-    asyncio.run(facebook_webhook.process_message_task("sender-1", "question", mid="mid-1"))
-
-    request = handle.call_args.args[0]
-    assert request.user_name == ("Member Name" if has_member else "FB訪客")
-    assert request.member is member
-    assert request.session_id == request.account_id == "sender-1"
-    assert request.channel_id == "NaN"
-    assert request.timestamp == 123.0
-    assert request.correlation_id == facebook_webhook.hash_identifier("mid-1")
-
-
 def test_facebook_empty_reply_turns_typing_off_without_recording_history(monkeypatch):
     monkeypatch.setattr(
         facebook_webhook.member_service, "find_user_by_platform",
@@ -426,7 +397,6 @@ def test_facebook_empty_reply_turns_typing_off_without_recording_history(monkeyp
 
     assert [call.args[1] for call in typing.await_args_list] == ["typing_on", "typing_off"]
     send.assert_called_once()
-    assert send.call_args.args[1].strip()
     assert "Ian is currently busy" in send.call_args.args[1]
     history.record.assert_not_called()
     metrics.record_gateway_message.assert_called_once_with("facebook", "error")

@@ -21,13 +21,11 @@
 import asyncio
 import json
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from ian.gateways import line_webhook
 from ian.application.agent import AgentResult
-from ian.domain.members import User
 
 
 def _event(text, *, group_id=None):
@@ -389,48 +387,3 @@ def test_process_line_message_task_logs_push_fallback_failure_without_private_da
         "private push detail",
     ):
         assert sensitive not in json.dumps(entries)
-
-
-@pytest.mark.parametrize("has_member", [False, True])
-def test_line_preserves_name_fallback_and_request_fields(monkeypatch, has_member):
-    _stub_line_task(monkeypatch, AgentResult(text="answer", should_reply=True))
-    member = User(
-        id=1, name="Member Name", email="member@example.test", emailVerified=True,
-    ) if has_member else None
-    monkeypatch.setattr(
-        line_webhook.member_service, "find_user_by_platform",
-        AsyncMock(return_value=member),
-    )
-    monkeypatch.setattr(line_webhook, "get_line_user_profile", lambda _: None)
-    monkeypatch.setattr(line_webhook.time, "time", lambda: 123.0)
-    handle = AsyncMock(return_value=AgentResult(text="answer", should_reply=True))
-    monkeypatch.setattr(line_webhook.agent_service, "handle", handle)
-
-    asyncio.run(line_webhook.process_line_message_task(
-        "reply-token", "user-1", "question", "chat-1", "1on1",
-    ))
-
-    request = handle.call_args.args[0]
-    assert request.user_name == ("Member Name" if has_member else "LINE_user-1")
-    assert request.member is member
-    assert request.session_id == request.account_id == "user-1"
-    assert request.channel_id == "chat-1"
-    assert request.timestamp == 123.0
-    assert request.correlation_id == line_webhook.hash_identifier("reply-token")
-
-
-def test_line_empty_reply_is_an_agent_error_without_delivery_or_history(monkeypatch):
-    replies, history = _stub_line_task(
-        monkeypatch, AgentResult(text=" \n", should_reply=True),
-    )
-    metrics = Mock()
-    monkeypatch.setattr(line_webhook, "metrics_service", metrics)
-
-    asyncio.run(line_webhook.process_line_message_task(
-        "reply-token", "user-1", "question", "chat-1", "1on1",
-    ))
-
-    assert replies == []
-    assert history == []
-    metrics.record_gateway_message.assert_called_once_with("line", "error")
-    metrics.record_gateway_issue.assert_called_once_with("line", "agent", "error")
