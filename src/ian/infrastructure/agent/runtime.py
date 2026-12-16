@@ -55,7 +55,7 @@ from ian.infrastructure.agent.logging import (
 )
 from ian.infrastructure.agent.prompt import SYS_PROMPT
 from ian.infrastructure.agent.sessions import (
-    clear_session_if_timeout,
+    clear_expired_sessions,
     get_session_agent_and_channel,
     reset_session_agent,
     sessions_lock,
@@ -227,9 +227,7 @@ async def run_agentic_workflow():
             # Expire stale sessions and refresh the current session metadata.
             current_timestamp = time.time()
             with sessions_lock:
-                clear_session_if_timeout(
-                    session_id, current_timestamp
-                )
+                clear_expired_sessions(current_timestamp)
 
                 session, was_created = upsert_session(
                     session_id,

@@ -206,28 +206,35 @@ def test_usage_logs_counts_without_exposing_user_id(monkeypatch, capsys):
     assert "private-user-id" not in json.dumps(entries)
 
 
-def test_session_lifecycle_logs_without_exposing_identity(monkeypatch, capsys):
-    monkeypatch.setattr(sessions, "sessions", {})
+def test_session_cleanup_preserves_live_state_without_exposing_identity(monkeypatch, capsys):
+    live = {"last_interaction_time": 2.0, "agent": object(), "memory": object()}
+    monkeypatch.setattr(sessions, "sessions", {
+        "private-expired-id": {"last_interaction_time": 0.0},
+        "live": live,
+    })
 
-    _session, created = sessions.upsert_session(
-        "private-session-id",
-        "Private Name",
-        "member",
-        "private-channel-id",
-        1.0,
-    )
-    sessions.clear_session_if_timeout(
-        "private-session-id", 1.0 + sessions.TIMEOUT_SECONDS + 1
-    )
+    with sessions.sessions_lock:
+        _session, created = sessions.upsert_session(
+            "private-session-id",
+            "Private Name",
+            "member",
+            "private-channel-id",
+            1.0,
+        )
+        sessions.clear_expired_sessions(2.0 + sessions.TIMEOUT_SECONDS)
     asyncio.run(sessions.clear_session("private-session-id"))
 
     assert created is True
+    assert sessions.sessions == {"live": live}
     entries = [json.loads(line) for line in capsys.readouterr().err.splitlines()]
     assert [entry["event"] for entry in entries] == [
         "session_created",
         "session_expired",
+        "session_expired",
         "session_clear_skipped",
     ]
     serialized = json.dumps(entries)
-    for sensitive in ("private-session-id", "Private Name", "private-channel-id"):
+    for sensitive in (
+        "private-expired-id", "private-session-id", "Private Name", "private-channel-id",
+    ):
         assert sensitive not in serialized
