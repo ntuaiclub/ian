@@ -38,6 +38,7 @@ class HybridRagAdapter:
             import ian.infrastructure.rag.runtime as runtime
 
             self._runtime = runtime
+
         return self._runtime
 
     def initialize(self) -> bool:
@@ -54,6 +55,7 @@ class HybridRagAdapter:
             top_k,
             self._alpha,
         )
+
         return [
             RagSearchResult(
                 content=document.page_content,

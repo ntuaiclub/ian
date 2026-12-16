@@ -29,7 +29,6 @@ from ian.utils.logging import (
     REDACTED,
     StructuredLogger,
     elapsed_ms,
-    hash_account_id,
     hash_email,
     hash_identifier,
     log_event,
@@ -100,7 +99,7 @@ def test_structured_logger_emits_one_json_object_per_line():
 @pytest.mark.parametrize(
     ("helper", "first", "second"),
     [
-        pytest.param(hash_account_id, "account-123", "account-456", id="account-id"),
+        pytest.param(hash_identifier, "account-123", "account-456", id="account-id"),
         pytest.param(hash_email, "Member@Example.test", "other@example.test", id="email"),
     ],
 )
@@ -117,13 +116,9 @@ def test_email_hashing_is_case_insensitive():
     assert hash_email("Member@Example.test") == hash_email("member@example.test")
 
 
-def test_account_id_hashing_accepts_numeric_and_missing_identifiers():
-    assert hash_account_id(12345).startswith("sha256:")
-    assert hash_account_id(None) == ""
-
-
-def test_generic_identifier_hash_matches_account_hashing_policy():
-    assert hash_identifier("identifier-1") == hash_account_id("identifier-1")
+def test_identifier_hashing_accepts_numeric_and_missing_identifiers():
+    assert hash_identifier(12345).startswith("sha256:")
+    assert hash_identifier(None) == ""
 
 
 def test_elapsed_ms_uses_monotonic_clock(monkeypatch):
@@ -135,8 +130,8 @@ def test_elapsed_ms_uses_monotonic_clock(monkeypatch):
 @pytest.mark.parametrize(
     ("helper", "value"),
     [
-        pytest.param(hash_account_id, "", id="empty-account-id"),
-        pytest.param(hash_account_id, "   ", id="blank-account-id"),
+        pytest.param(hash_identifier, "", id="empty-account-id"),
+        pytest.param(hash_identifier, "   ", id="blank-account-id"),
         pytest.param(hash_email, None, id="missing-email"),
         pytest.param(hash_email, "", id="empty-email"),
         pytest.param(hash_email, "   ", id="blank-email"),
@@ -250,7 +245,7 @@ def test_sanitize_log_fields_handles_nested_sequences_and_non_string_values():
 def test_sanitize_log_fields_coerces_unexpected_identifier_types_before_hashing():
     fields = sanitize_log_fields({"account_id": True})
 
-    assert fields["account_id"] == hash_account_id("True")
+    assert fields["account_id"] == hash_identifier("True")
 
 
 def test_structured_logger_records_error_type_without_error_message():

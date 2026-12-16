@@ -60,6 +60,7 @@ class LangGraphAgentAdapter:
                 self._discord,
                 self._log_channel_id,
             )
+
         return agent_logging
 
     async def generate(self, request: AgentRequest) -> str:
@@ -68,6 +69,7 @@ class LangGraphAgentAdapter:
         summary = agent_logging.RequestSummary(
             platform=request.platform, correlation_id=request.correlation_id
         )
+
         try:
             runtime.start_dispatcher(request.user_name, {"timestamp": request.timestamp})
             self._runtime_started = True
@@ -85,9 +87,11 @@ class LangGraphAgentAdapter:
                 correlation_id=request.correlation_id,
                 source_platform=request.source_platform or request.platform,
             )
+
             summary.response_length = len(response)
             if summary.outcome == "completed" and parse_no_response(response)[0]:
                 summary.outcome = "no_response"
+
             return response
         except BaseException as error:
             if isinstance(error, AgentExecutionError):
@@ -95,8 +99,10 @@ class LangGraphAgentAdapter:
                 summary.response_length = len(str(error))
             else:
                 summary.fail(error)
+
             if isinstance(error, asyncio.CancelledError):
                 summary.outcome = "cancelled"
+
             raise
         finally:
             summary.emit()

@@ -78,6 +78,7 @@ def validate_mcp_secret(secret: str) -> None:
 
 def issue_mcp_token(secret: str, caller: CallerIdentity | None) -> str:
     validate_mcp_secret(secret)
+
     now = int(time.time())
     return jwt.encode(
         {
@@ -101,6 +102,7 @@ def verify_mcp_token(secret: str, token: str) -> CallerIdentity | None:
         audience=_AUDIENCE,
         options={"require": ["iss", "aud", "iat", "exp"], "strict_aud": True},
     )
+
     issued, expires = claims["iat"], claims["exp"]
     if (
         type(issued) is not int
@@ -109,6 +111,7 @@ def verify_mcp_token(secret: str, token: str) -> CallerIdentity | None:
         or "caller" not in claims
     ):
         raise jwt.InvalidTokenError("Invalid MCP credential claims")
+
     caller = claims["caller"]
     return CallerIdentity.model_validate(caller) if caller is not None else None
 

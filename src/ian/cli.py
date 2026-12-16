@@ -57,6 +57,7 @@ def mcp(
 ) -> None:
     """Run the MCP server."""
     _configure_service_metrics("mcp")
+
     from ian.gateways.mcp_server import run_mcp_server
 
     run_mcp_server(host=host, port=port)
@@ -72,6 +73,7 @@ def webhook(
 ) -> None:
     """Run the Facebook/LINE webhook server."""
     _configure_service_metrics("webhook")
+
     from ian.gateways.webhook_server import run_webhook_server
 
     run_webhook_server(platform=platform.value)
@@ -85,6 +87,7 @@ def reminder(
 ) -> None:
     """Run the daily event reminder."""
     _configure_service_metrics("reminder")
+
     from ian.entrypoints.reminder import daemon_loop, run_once
 
     if daemon:
@@ -97,6 +100,7 @@ def reminder(
 def discord() -> None:
     """Run the Discord bot."""
     _configure_service_metrics("discord")
+
     from ian.gateways.discord_bot import run_discord_bot
 
     run_discord_bot()
@@ -109,6 +113,7 @@ def chat(
 ) -> None:
     """Chat locally using test platform identities (real tools and services)."""
     _configure_service_metrics("chat")
+
     from ian.gateways.local_chat import run_local_chat
 
     run_local_chat(identity=identity, timeout=timeout)

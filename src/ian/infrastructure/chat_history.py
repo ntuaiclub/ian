@@ -46,17 +46,22 @@ class JsonlChatHistoryWriter:
                 ).encode("utf-8")
                 + b"\n"
             )
+
             with self._lock:
                 self.path.parent.mkdir(parents=True, exist_ok=True)
+
                 with self.path.open("a+b") as history_file:
                     fcntl.flock(history_file.fileno(), fcntl.LOCK_EX)
+
                     history_file.seek(0, 2)
                     if history_file.tell() > 0:
                         history_file.seek(-1, 2)
                         if history_file.read(1) not in {b"\n", b"\r"}:
                             encoded_entry = b"\n" + encoded_entry
+
                     history_file.write(encoded_entry)
                     history_file.flush()
+
             return True
         except Exception as error:
             log_event(

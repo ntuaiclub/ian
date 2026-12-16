@@ -19,6 +19,7 @@
 #
 
 import time
+
 import discord
 from discord.ext import commands
 from discord import app_commands
@@ -31,6 +32,7 @@ from ian.domain.members import Platform
 from ian.utils.logging import elapsed_ms, hash_identifier, log_event
 
 application = get_application()
+
 agent_service = application.agent
 chat_history_service = application.chat_history
 member_service = application.members
@@ -46,12 +48,14 @@ async def _answer_question(interaction: discord.Interaction, prompt: str, *, sou
     started_at = observation.started_at
     correlation_id = _interaction_correlation_id(interaction)
     user = interaction.user
+
     try:
         observation.stage = "delivery"
         if source == "faq":
             await interaction.response.defer(ephemeral=True)
         else:
             await interaction.response.defer()
+
         observation.stage = "identity"
         try:
             member = await member_service.find_user_by_platform("Discord", str(user.id))
@@ -68,7 +72,9 @@ async def _answer_question(interaction: discord.Interaction, prompt: str, *, sou
                 user_id=str(user.id),
                 error=error,
             )
+
         roles = [member.member_role() if member else "非社員"]
+
         log_event(
             "request_received",
             "discord_bot",
@@ -81,6 +87,7 @@ async def _answer_question(interaction: discord.Interaction, prompt: str, *, sou
             source=source,
             message_length=len(prompt),
         )
+
         observation.stage = "agent"
         log_event(
             "agent_invoked",
@@ -104,12 +111,15 @@ async def _answer_question(interaction: discord.Interaction, prompt: str, *, sou
                 correlation_id=correlation_id,
             )
         )
+
         if result.should_reply and not result.text.strip():
             raise ValueError("Agent returned an empty reply")
+
         observation.stage = "delivery"
         if not result.should_reply:
             if result.reaction_emoji:
                 await interaction.followup.send(result.reaction_emoji)
+
             observation.finish(result.outcome)
             log_event(
                 "no_response",
@@ -122,11 +132,14 @@ async def _answer_question(interaction: discord.Interaction, prompt: str, *, sou
                 reason="agent_decision",
             )
             return
+
         await interaction.followup.send(result.text)
+
         observation.finish(
             result.outcome,
             failure_stage="agent" if result.reason == "error" else None,
         )
+
         if source == "slash_command":
             chat_history_service.record(
                 platform=Platform.DISCORD,
@@ -135,6 +148,7 @@ async def _answer_question(interaction: discord.Interaction, prompt: str, *, sou
                 user_message=prompt,
                 bot_response=result.text,
             )
+
         log_event(
             "reply_sent",
             "discord_bot",
@@ -157,6 +171,7 @@ async def _answer_question(interaction: discord.Interaction, prompt: str, *, sou
             user_id=str(user.id),
             error=error,
         )
+
         if interaction.response.is_done():
             await interaction.followup.send("⚠️ Error.")
         else:
@@ -212,6 +227,7 @@ class FAQView(discord.ui.View):
 
 intents = discord.Intents.default()
 intents.message_content = True
+
 bot = commands.Bot(command_prefix="!", intents=intents)
 
 
@@ -219,6 +235,7 @@ bot = commands.Bot(command_prefix="!", intents=intents)
 async def on_ready():
     await bot.tree.sync()
     await agent_service.startup()
+
     log_event(
         "service_ready",
         "discord_bot",
@@ -244,13 +261,16 @@ async def faq(interaction: discord.Interaction):
 @bot.tree.command(name="clear", description="清除記憶")
 async def clear(interaction: discord.Interaction):
     correlation_id = _interaction_correlation_id(interaction)
+
     try:
         await agent_service.clear(interaction.user.name)
+
         await interaction.response.send_message(
             "🫥 已清除記憶，請開始新的對話。\nCleared. Please start a new conversation."
         )
     except Exception as e:
         await interaction.response.send_message("⚠️ Error.")
+
         log_event(
             "request_failed",
             "discord_bot",
@@ -276,6 +296,7 @@ def run_discord_bot() -> None:
             reason="missing_bot_token",
         )
         raise SystemExit(1)
+
     try:
         bot.run(DISCORD_BOT_TOKEN)
     finally:

@@ -65,6 +65,7 @@ class RequestSummary:
     def emit(self) -> None:
         with self._lock:
             tool_calls = dict(self.tool_calls)
+
         entry = log_event(
             "request_summary",
             "agent_logging",
@@ -77,6 +78,7 @@ class RequestSummary:
             response_length=self.response_length,
             details={"error_type": self.error_type},
         )
+
         if not local_logging:
             log_queue.put(entry)
 
@@ -105,8 +107,10 @@ def _discord_client() -> DiscordHttpClient:
 def start_log_processor():
     """啟動 log 處理器背景線程（只需呼叫一次）"""
     global log_processor_started
+
     if local_logging or log_processor_started:
         return
+
     log_processor_started = True
     thread = threading.Thread(target=_process_log_queue_sync, daemon=True)
     thread.start()
@@ -180,6 +184,7 @@ def _process_log_queue_sync():
             if not log_queue.empty():
                 log_entry = log_queue.get_nowait()
                 _send_log_to_discord_sync(log_entry)
+
             time.sleep(0.5)
         except Exception as e:
             log_event(
@@ -233,6 +238,7 @@ def format_log_message(log_entry: dict) -> str:
     ) or "none"
     error = log_entry["details"]["error_type"]
     error_line = f"Error    : {error}\n" if error else ""
+
     return (
         "```\n"
         f"[{log_entry['timestamp']}] REQUEST_SUMMARY\n"

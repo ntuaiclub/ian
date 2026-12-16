@@ -50,6 +50,7 @@ class Platform(StrEnum):
     def parse(cls, value: str | "Platform") -> "Platform":
         if isinstance(value, cls):
             return value
+
         normalized = str(value).strip().lower()
         aliases = {
             "discord": cls.DISCORD,
@@ -91,6 +92,7 @@ def normalize_subscribe(value: str | None) -> str | None:
     """Normalize a single MCP notification platform."""
     if value is None:
         return None
+
     normalized = value.strip().lower()
     if not normalized:
         raise MemberDataError("subscribe 不可為空字串，取消訂閱請使用 null")
@@ -120,6 +122,7 @@ class Membership(BaseModel):
     def is_active(self, now: datetime | None = None) -> bool:
         if self.tier == MemberTier.NON_MEMBER:
             return False
+
         current = now or datetime.now(TZ_TPE)
         return self.start_at <= current and (
             self.end_at is None or current <= self.end_at

@@ -90,31 +90,24 @@ def elapsed_ms(started_at: float) -> float:
     return (time.monotonic() - started_at) * 1000
 
 
-def _stable_hash(value: Identifier) -> str:
-    if value is None:
-        return ""
-    text = str(value).strip()
-    if not text:
-        return ""
-    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
-    return f"sha256:{digest}"
-
-
 def hash_identifier(identifier: Identifier) -> str:
     """Return a stable pseudonym for an identifier used in log correlation."""
-    return _stable_hash(identifier)
+    if identifier is None:
+        return ""
 
+    text = str(identifier).strip()
+    if not text:
+        return ""
 
-def hash_account_id(account_id: Identifier) -> str:
-    """Return a stable pseudonym for a platform account identifier."""
-    return hash_identifier(account_id)
+    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+    return f"sha256:{digest}"
 
 
 def hash_email(email: str | None) -> str:
     """Return a stable, case-insensitive pseudonym for an email address."""
     if email is None:
         return ""
-    return _stable_hash(str(email).strip().lower())
+    return hash_identifier(str(email).strip().lower())
 
 
 def redact_token(token: str | None) -> str:
@@ -128,6 +121,7 @@ def redact_user_content(content: str | None) -> str:
     """Remove raw user content and retain only its character count."""
     if content is None:
         return ""
+
     text = str(content)
     return f"[REDACTED content_length={len(text)}]" if text else ""
 
@@ -169,9 +163,10 @@ def _sanitize_value(field_name: str, value: Any) -> Any:
     if kind == "email":
         return hash_email(_as_text(value))
     if kind == "identifier":
-        return hash_account_id(_as_identifier(value))
+        return hash_identifier(_as_identifier(value))
     if kind == "content":
         return redact_user_content(_as_text(value))
+
     if isinstance(value, Mapping):
         return {str(key): _sanitize_value(str(key), item) for key, item in value.items()}
     if isinstance(value, (list, tuple, set)):
@@ -254,6 +249,7 @@ class StructuredLogger:
         with self._lock:
             stream.write(payload + "\n")
             stream.flush()
+
         return entry
 
 

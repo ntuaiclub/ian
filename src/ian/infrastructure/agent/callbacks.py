@@ -36,6 +36,7 @@ def extract_text_from_output(output) -> str:
         content = output.content
         if isinstance(content, str):
             return content
+
         if isinstance(content, list):
             parts = []
             for item in content:
@@ -43,7 +44,9 @@ def extract_text_from_output(output) -> str:
                     parts.append(item["text"])
                 elif isinstance(item, str):
                     parts.append(item)
+
             return "\n".join(parts)
+
     return str(output)
 
 
@@ -52,6 +55,7 @@ class DiscordLogCallbackHandler(BaseCallbackHandler):
 
     def __init__(self, summary: RequestSummary | None = None):
         super().__init__()
+
         self.tool_results: list[str] = []
         self.summary = summary
 
@@ -65,6 +69,7 @@ class DiscordLogCallbackHandler(BaseCallbackHandler):
         tool_name = serialized.get("name", "unknown_tool")
         if self.summary is not None:
             self.summary.record_tool(tool_name)
+
         add_log(
             "TOOL_CALL",
             tool_name=tool_name,
@@ -83,6 +88,7 @@ class DiscordLogCallbackHandler(BaseCallbackHandler):
             tool_name=tool_name,
             result=redact_user_content(str(output)),
         )
+
         self.tool_results.append(extract_text_from_output(output))
 
     def on_tool_error(

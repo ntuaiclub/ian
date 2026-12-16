@@ -55,12 +55,14 @@ def configure_platforms(platform: str = "all") -> set[str]:
 async def verify():
     if "Facebook" not in ENABLED_WEBHOOK_PLATFORMS:
         abort(404)
+
     if request.args.get("hub.mode") == "subscribe" and request.args.get(
         "hub.challenge"
     ):
         if request.args.get("hub.verify_token") == VERIFY_TOKEN:
             return request.args["hub.challenge"], 200
         return "驗證失敗", 403
+
     return "Hello World", 200
 
 
@@ -68,6 +70,7 @@ async def verify():
 async def webhook():
     if "Facebook" not in ENABLED_WEBHOOK_PLATFORMS:
         abort(404)
+
     data = request.get_json()
     try:
         if data.get("object") == "page":
@@ -82,6 +85,7 @@ async def webhook():
             operation="handle_webhook",
             error=e,
         )
+
     return "ok", 200
 
 
@@ -130,6 +134,7 @@ def status():
         for state in platform_state.values()
         if state["enabled"]
     )
+
     return {
         "status": "running",
         "ready": ready,

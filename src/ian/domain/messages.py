@@ -42,6 +42,7 @@ def split_message_chunks(
             if current_chunk:
                 chunks.append(current_chunk.strip())
                 current_chunk = ""
+
             chunks.extend(_split_long_paragraph(paragraph, max_length))
         elif not current_chunk:
             current_chunk = paragraph

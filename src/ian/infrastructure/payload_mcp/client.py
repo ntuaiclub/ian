@@ -74,6 +74,7 @@ class StreamableHttpMcpToolCaller:
 
     async def call_tool(self, name: str, arguments: dict[str, Any]) -> str:
         self._require_config()
+
         timeout = httpx.Timeout(float(self.timeout_seconds))
         headers = {"Authorization": f"Bearer {self.api_key}"}
 
@@ -122,6 +123,7 @@ class StreamableHttpMcpToolCaller:
     async def list_tools(self) -> set[str]:
         """Discover available capabilities without reading application data."""
         self._require_config()
+
         timeout = httpx.Timeout(float(self.timeout_seconds))
         headers = {"Authorization": f"Bearer {self.api_key}"}
 
@@ -171,6 +173,7 @@ def parse_payload_documents(text: str) -> list[dict[str, Any]]:
         values = value if isinstance(value, list) else [value]
         if not all(isinstance(item, dict) for item in values):
             raise PayloadMcpSchemaError("MCP response JSON must contain documents")
+
         documents.extend(values)
 
     if documents:

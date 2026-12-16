@@ -76,6 +76,7 @@ class ChatHistoryService:
         if current.tzinfo is None:
             current = current.replace(tzinfo=TZ_TPE)
         timestamp = current.astimezone(TZ_TPE).strftime("%Y/%m/%d %H:%M:%S")
+
         entry = ChatHistoryEntry(
             timestamp=timestamp,
             platform=_PLATFORM_LABELS[platform],
@@ -84,6 +85,7 @@ class ChatHistoryService:
             user_message=user_message,
             bot_response=bot_response,
         )
+
         try:
             return self.writer.append(entry)
         except Exception as error:
@@ -98,4 +100,5 @@ class ChatHistoryService:
                 )
             except Exception:
                 pass
+
             return False

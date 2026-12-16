@@ -33,6 +33,7 @@ class EventSchemaError(ValueError):
 def _normalize_optional_text(value: str | None) -> str | None:
     if value is None:
         return None
+
     normalized = value.strip()
     return normalized or None
 
@@ -137,17 +138,21 @@ def lexical_to_text(content: dict[str, Any] | None) -> str:
     def visit(node: Any) -> None:
         if not isinstance(node, dict):
             return
+
         text = node.get("text")
         if isinstance(text, str) and text:
             lines.append(text)
+
         children = node.get("children")
         if isinstance(children, list):
             for child in children:
                 visit(child)
+
         if node.get("type") in separators and lines and lines[-1] != "\n":
             lines.append("\n")
 
     root = content.get("root")
     if isinstance(root, dict):
         visit(root)
+
     return "".join(lines).strip()

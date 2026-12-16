@@ -106,6 +106,7 @@ class PayloadMcpEventRepository:
                     event_id=document.get("id"),
                     schema_error_kind=type(error).__name__,
                 )
+
         return events
 
     @staticmethod
@@ -126,15 +127,18 @@ class PayloadMcpEventRepository:
             "limit": 1,
             "page": 1,
         }
+
         documents = await self._call_documents(arguments)
         events = self._parse_events(documents)
         if documents and not events:
             raise EventSchemaError("MCP Event response violates the schema")
+
         published = [event for event in events if event.status == "published"]
         if len(published) > 1:
             raise EventSchemaError("findEvents returned multiple documents for one id")
         if published and published[0].id != event_id:
             raise EventSchemaError("findEvents returned a mismatched Event id")
+
         return published[0] if published else None
 
     async def list_published(
@@ -158,6 +162,7 @@ class PayloadMcpEventRepository:
         page = 1
         limit = 100
         events: list[Event] = []
+
         while True:
             arguments = {
                 **self._base_arguments(),
@@ -165,9 +170,12 @@ class PayloadMcpEventRepository:
                 "limit": limit,
                 "page": page,
             }
+
             documents = await self._call_documents(arguments)
             batch = self._parse_events(documents)
             events.extend(batch)
+
             if len(documents) < limit:
                 return sorted(events, key=lambda event: (event.startDate, event.id))
+
             page += 1

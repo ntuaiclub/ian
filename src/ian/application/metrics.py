@@ -61,6 +61,8 @@ GATEWAY_OUTCOMES = frozenset(
 
 
 class MetricSink(Protocol):
+    """Define the metrics backend contract without coupling callers to OpenTelemetry."""
+
     def adjust(
         self,
         name: str,
@@ -91,6 +93,8 @@ class MetricSink(Protocol):
 
 
 class NoOpMetricSink:
+    """Discard metric updates so callers need no checks when metrics are disabled."""
+
     def adjust(
         self,
         name: str,
@@ -132,12 +136,8 @@ def _bounded(value: str, allowed: frozenset[str], label: str) -> str:
 
 
 def normalize_source_platform(platform: str) -> str:
-    normalized = platform.strip().lower()
-    return _bounded(
-        "facebook" if normalized == "fb" else normalized,
-        SOURCE_PLATFORMS,
-        "source platform",
-    )
+    normalized = _bounded(platform, SOURCE_PLATFORMS | {"fb"}, "source platform")
+    return "facebook" if normalized == "fb" else normalized
 
 
 class ApplicationMetrics:
@@ -159,6 +159,7 @@ class ApplicationMetrics:
         attributes = {"platform": _bounded(platform, PLATFORMS, "platform")}
         self.sink.increment("ian.gateway.requests", attributes=attributes)
         self.sink.adjust("ian.gateway.requests.in_flight", 1, attributes)
+
         for outcome in GATEWAY_OUTCOMES:
             self.sink.increment(
                 "ian.gateway.messages", 0, {**attributes, "outcome": outcome},
@@ -306,6 +307,7 @@ class GatewayRequest:
         self.started_at = time.monotonic()
         self.stage = "ingress"
         self.finished = False
+
         metrics.start_gateway_request(platform)
 
     def degraded(self, stage: str) -> None:
@@ -314,11 +316,13 @@ class GatewayRequest:
     def finish(self, outcome: str, *, failure_stage: str | None = None) -> None:
         if self.finished:
             return
+
         self.finished = True
         self.metrics.record_gateway_message(self.platform, outcome)
         self.metrics.finish_gateway_request(
             self.platform, outcome, time.monotonic() - self.started_at,
         )
+
         if outcome == "error":
             self.metrics.record_gateway_issue(
                 self.platform, failure_stage or self.stage, "error",

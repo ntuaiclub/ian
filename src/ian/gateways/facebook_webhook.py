@@ -35,6 +35,7 @@ from ian.utils.logging import elapsed_ms, hash_identifier, log_event
 PROCESSED_MESSAGES = {}
 PROCESSED_MESSAGES_LOCK = threading.Lock()
 CACHE_EXPIRATION_SECONDS = 600
+
 application = get_application()
 agent_service = application.agent
 chat_history_service = application.chat_history
@@ -50,6 +51,7 @@ def cleanup_processed_messages():
             for mid, timestamp in PROCESSED_MESSAGES.items()
             if current_time - timestamp > CACHE_EXPIRATION_SECONDS
         ]
+
         for mid in expired_mids:
             del PROCESSED_MESSAGES[mid]
 
@@ -242,9 +244,11 @@ async def process_message_task(
     observation = observation or GatewayRequest(metrics_service, "facebook")
     correlation_id = hash_identifier(mid) if mid else uuid4().hex
     started_at = time.monotonic()
+
     try:
         observation.stage = "identity"
         await send_typing_indicator(sender_id, "typing_on", correlation_id)
+
         member = await member_service.find_user_by_platform("FB", sender_id)
         user_name = (
             await asyncio.to_thread(get_fb_user_profile, sender_id)
@@ -283,6 +287,7 @@ async def process_message_task(
 
         if agent_result.should_reply and not agent_result.text.strip():
             raise ValueError("Agent returned an empty reply")
+
         observation.stage = "delivery"
         if not agent_result.should_reply:
             log_event(
@@ -295,6 +300,7 @@ async def process_message_task(
                 sender_id=sender_id,
                 reason="agent_decision",
             )
+
             if agent_result.reaction_emoji and mid:
                 delivered = await asyncio.to_thread(
                     send_reaction,
@@ -306,6 +312,7 @@ async def process_message_task(
                 if not delivered:
                     observation.finish("error")
                     return
+
             observation.finish(agent_result.outcome)
             return
 
@@ -318,10 +325,12 @@ async def process_message_task(
         if not delivered:
             observation.finish("error")
             return
+
         observation.finish(
             agent_result.outcome,
             failure_stage="agent" if agent_result.reason == "error" else None,
         )
+
         await asyncio.to_thread(
             chat_history_service.record,
             platform=Platform.FB,
@@ -344,6 +353,7 @@ async def process_message_task(
             sender_id=sender_id,
             error=e,
         )
+
         await asyncio.to_thread(
             send_message,
             sender_id,
@@ -382,6 +392,7 @@ def handle_facebook_messages(data):
                             message_id=mid,
                         )
                         continue
+
                     PROCESSED_MESSAGES[mid] = time.time()
 
                 sender_id = messaging_event["sender"]["id"]

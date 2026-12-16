@@ -67,6 +67,7 @@ class RagService:
         except Exception:
             self.metrics.record_rag_initialization("failure")
             raise
+
         self.metrics.record_rag_initialization(
             "success" if initialized else "failure"
         )
@@ -77,6 +78,7 @@ class RagService:
 
     async def search(self, query: str, top_k: int = 5) -> list[RagSearchResult]:
         started_at = time.monotonic()
+
         try:
             results = await self.adapter.search(query, top_k)
         except Exception:
@@ -86,6 +88,7 @@ class RagService:
                 result_count=0,
             )
             raise
+
         self.metrics.record_rag_search(
             "success",
             time.monotonic() - started_at,

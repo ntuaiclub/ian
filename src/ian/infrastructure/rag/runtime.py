@@ -66,6 +66,7 @@ class SimpleBM25:
             freq = {}
             for word in doc:
                 freq[word] = freq.get(word, 0) + 1
+
             self.doc_freqs.append(freq)
 
             for word in freq.keys():
@@ -97,6 +98,7 @@ class SimpleBM25:
                     )
 
             scores.append(score)
+
         return scores
 
 
@@ -127,6 +129,7 @@ def load_jsonl_data(file_path: str) -> List[Dict[str, Any]]:
             operation="load_jsonl",
             error=e,
         )
+
     return data
 
 
@@ -163,6 +166,7 @@ def extract_keywords(text: str, top_k: int = 5) -> List[str]:
     except Exception:
         words = re.findall(r"[\u4e00-\u9fff]+", text)
         word_freq = Counter(words)
+
         return [word for word, _ in word_freq.most_common(top_k) if len(word) > 1]
 
 
@@ -180,6 +184,7 @@ def create_enhanced_documents(
                 keywords = extract_keywords(question + " " + answer)
                 if keywords:
                     content += f"\n關鍵字：{', '.join(keywords)}"
+
                 enhanced_documents.append(
                     Document(
                         page_content=content,
@@ -203,6 +208,7 @@ def create_enhanced_documents(
                 keywords = extract_keywords(content)
                 if keywords:
                     enhanced_content += f"\n關鍵字：{', '.join(keywords)}"
+
                 enhanced_documents.append(
                     Document(
                         page_content=enhanced_content,
@@ -231,6 +237,7 @@ def create_enhanced_documents(
                         content_parts.append(
                             f"社費方案：{plan_name} ${amount}，期間：{duration}"
                         )
+
                         if benefits:
                             content_parts.append(f"方案權益：{benefits}")
                 else:
@@ -243,6 +250,7 @@ def create_enhanced_documents(
                             f"社費 終身費用 {fees.get('lifetime_fee', '')}元",
                         ]
                     )
+
                 for label, key in (
                     ("退費政策", "refund_policy"),
                     ("獎勵政策", "reward_policy"),
@@ -250,6 +258,7 @@ def create_enhanced_documents(
                 ):
                     if item.get(key):
                         content_parts.append(f"{label}：{item[key]}")
+
                 payment = item.get("payment", {})
                 if payment:
                     content_parts.append(
@@ -258,6 +267,7 @@ def create_enhanced_documents(
                             str(value) for value in payment.values() if value
                         )
                     )
+
                 content_parts.append("繳費 報名 加入社團 收費 費用")
             elif entity_type == "contact":
                 emails = item.get("emails", [])
@@ -273,6 +283,7 @@ def create_enhanced_documents(
                 schedule = item.get("schedule", "")
                 if schedule:
                     content_parts.append(f"課程安排：{schedule}")
+
                 content_parts.extend(
                     [
                         "社課時間 上課時間 星期四 週四 晚上 7點 9點",
@@ -282,6 +293,7 @@ def create_enhanced_documents(
 
             content = "\n".join(content_parts)
             keywords = extract_keywords(content)
+
             enhanced_documents.append(
                 Document(
                     page_content=content,
@@ -317,6 +329,7 @@ def create_enhanced_documents(
                         content = f"章節：{title}\n內容：{chunk.strip()}"
                         if keywords:
                             content += f"\n關鍵字：{', '.join(keywords)}"
+
                         enhanced_documents.append(
                             Document(
                                 page_content=content,
@@ -334,6 +347,7 @@ def create_enhanced_documents(
                 content = f"章節：{title}\n內容：{section.strip()}"
                 if keywords:
                     content += f"\n關鍵字：{', '.join(keywords)}"
+
                 enhanced_documents.append(
                     Document(
                         page_content=content,
@@ -352,6 +366,7 @@ def create_enhanced_documents(
 
 def build_bm25_index():
     global bm25_system, bm25_corpus, bm25_docs, documents
+
     bm25_docs = []
     bm25_corpus = []
     for doc in documents:
@@ -361,6 +376,7 @@ def build_bm25_index():
             for token in tokens
             if token.strip() and len(token.strip()) > 1
         ]
+
         bm25_corpus.append(tokens)
         bm25_docs.append(doc)
 
@@ -390,6 +406,7 @@ def bm25_search(query: str, top_k: int = 10) -> List[Tuple[Document, float]]:
     scores = bm25_system.get_scores(query_tokens)
     doc_scores = [(bm25_docs[i], scores[i]) for i in range(len(scores))]
     doc_scores.sort(key=lambda x: x[1], reverse=True)
+
     return doc_scores[:top_k]
 
 
@@ -408,10 +425,12 @@ def hybrid_search(
     def normalize_scores(results):
         if not results:
             return []
+
         scores = [score for _, score in results]
         min_score, max_score = min(scores), max(scores)
         if max_score == min_score:
             return [(doc, 0.5) for doc, _ in results]
+
         return [
             (doc, (score - min_score) / (max_score - min_score))
             for doc, score in results
@@ -465,11 +484,13 @@ def _compute_source_hash(jsonl_path: str, md_path: str) -> str:
             hasher.update(f.read())
     except FileNotFoundError:
         pass
+
     try:
         with open(md_path, "rb") as f:
             hasher.update(f.read())
     except FileNotFoundError:
         pass
+
     return hasher.hexdigest()
 
 
@@ -480,6 +501,7 @@ def _get_saved_hash() -> str:
                 return f.read().strip()
     except Exception:
         pass
+
     return ""
 
 
@@ -491,8 +513,10 @@ def _save_hash(hash_value: str):
 
 def _try_load_faiss_index():
     global vector_store, embedding_model
+
     if not os.path.exists(FAISS_INDEX_DIR):
         return False
+
     try:
         vector_store = FAISS.load_local(
             FAISS_INDEX_DIR,
@@ -541,6 +565,7 @@ def _save_faiss_index():
 
 def _try_move_faiss_to_gpu():
     global vector_store
+
     try:
         import faiss as faiss_lib
 
@@ -557,6 +582,7 @@ def _try_move_faiss_to_gpu():
                 gpu_count=faiss_lib.get_num_gpus(),
             )
             return True
+
         log_event(
             "operation_completed",
             "rag",
@@ -582,6 +608,7 @@ def initialize_rag_system():
 
     started_at = time.monotonic()
     log_event("job_started", "rag", status="started", job="rag_initialization")
+
     try:
         jieba.initialize()
     except Exception as e:
@@ -629,6 +656,7 @@ def initialize_rag_system():
             jsonl_data = load_jsonl_data(jsonl_file_path)
             md_content = load_markdown_data(md_file_path)
             documents = create_enhanced_documents(jsonl_data, md_content)
+
             build_bm25_index()
             _try_move_faiss_to_gpu()
             log_event(
@@ -650,6 +678,7 @@ def initialize_rag_system():
             vector_store = FAISS.from_documents(documents, embedding_model)
             _save_faiss_index()
             _save_hash(current_hash)
+
             build_bm25_index()
             _try_move_faiss_to_gpu()
             log_event(

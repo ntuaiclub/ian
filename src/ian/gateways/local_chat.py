@@ -58,6 +58,7 @@ async def resolve_identity(members: MemberService, identity: ChatIdentity) -> Us
             raise LocalChatError("Member test account needs an active membership and no staff role.")
     elif not user.is_staff():
         raise LocalChatError("Staff test account needs check-in-staff or admin role.")
+
     return user
 
 
@@ -80,8 +81,10 @@ async def chat_loop(
 
     await lookup(identity)
     await agent.startup()
+
     typer.echo("Local chat: /identity visitor|member|staff, /clear, /exit")
     typer.echo("WARNING: tools use configured services; writes and notifications are real.")
+
     try:
         while True:
             try:
@@ -94,14 +97,18 @@ async def chat_loop(
             except EOFError:
                 typer.echo()
                 return
+
             if not question:
                 continue
+
             if question == "/exit":
                 return
+
             if question == "/clear":
                 await agent.clear(session_id())
                 typer.echo("Conversation cleared; daily usage is unchanged.")
                 continue
+
             if question.startswith("/identity"):
                 parts = question.split()
                 try:
@@ -111,18 +118,22 @@ async def chat_loop(
                 except ValueError:
                     typer.echo("Use /identity visitor|member|staff.", err=True)
                     continue
+
                 try:
                     await lookup(selected)
                 except LocalChatError as error:
                     typer.echo(str(error), err=True)
                     continue
+
                 await agent.clear(session_id())
                 identity = selected
                 typer.echo(f"Identity: {identity.value}. Conversation cleared.")
                 continue
+
             if question.startswith("/"):
                 typer.echo("Unknown command. Use /identity, /clear, or /exit.", err=True)
                 continue
+
             user = await lookup(identity)
             result = await asyncio.wait_for(
                 agent.handle(
@@ -141,6 +152,7 @@ async def chat_loop(
                 ),
                 timeout,
             )
+
             if result.should_reply:
                 typer.echo(f"Ian > {result.text}")
             else:
@@ -168,6 +180,7 @@ def run_local_chat(identity: ChatIdentity, timeout: float) -> None:
             status="error",
             error=error,
         )
+
         if isinstance(error, LocalChatError):
             message = str(error)
         elif isinstance(error, TimeoutError):
