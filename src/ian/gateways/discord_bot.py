@@ -24,7 +24,6 @@ import discord
 from discord.ext import commands
 from discord import app_commands
 
-from ian.application.agent import AgentRequest
 from ian.application.metrics import GatewayRequest
 from ian.bootstrap import get_application
 from ian.config import DISCORD_BOT_TOKEN
@@ -73,8 +72,6 @@ async def _answer_question(interaction: discord.Interaction, prompt: str, *, sou
                 error=error,
             )
 
-        roles = [member.member_role() if member else "非社員"]
-
         log_event(
             "request_received",
             "discord_bot",
@@ -97,23 +94,17 @@ async def _answer_question(interaction: discord.Interaction, prompt: str, *, sou
             correlation_id=correlation_id,
             user_id=str(user.id),
         )
-        result = await agent_service.handle(
-            AgentRequest(
-                session_id=user.name,
-                user_name=user.display_name,
-                question=prompt,
-                user_role=roles,
-                timestamp=time.time(),
-                channel_id=str(interaction.channel_id),
-                platform="Discord",
-                account_id=str(user.id),
-                member=member,
-                correlation_id=correlation_id,
-            )
+        result = await agent_service.handle_message(
+            session_id=user.name,
+            user_name=user.display_name,
+            question=prompt,
+            timestamp=time.time(),
+            channel_id=str(interaction.channel_id),
+            platform="Discord",
+            account_id=str(user.id),
+            member=member,
+            correlation_id=correlation_id,
         )
-
-        if result.should_reply and not result.text.strip():
-            raise ValueError("Agent returned an empty reply")
 
         observation.stage = "delivery"
         if not result.should_reply:

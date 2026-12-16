@@ -18,12 +18,14 @@
 # along with Ian. If not, see <https://www.gnu.org/licenses/>.
 #
 
+from datetime import datetime, timezone
 from unittest.mock import Mock
 
 import pytest
 
 from ian.application.agent import AgentRequest, AgentService
 from ian.domain.injection import INJECTION_REJECTION_MSG
+from ian.domain.members import Membership, User
 
 
 class AgentAdapterStub:
@@ -117,3 +119,81 @@ async def test_agent_service_maps_response_and_records_outcome(
     recorded_outcome, duration = metrics.record_agent_call.call_args.args
     assert recorded_outcome == outcome
     assert duration >= 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("platform", ["Discord", "LINE", "FB"])
+@pytest.mark.parametrize("is_member", [False, True])
+async def test_handle_message_builds_request_with_platform_roles(platform, is_member):
+    member = User(
+        id=1,
+        name="Test Member",
+        email="member@example.test",
+        emailVerified=True,
+        memberships=[
+            Membership(
+                id=1,
+                user=1,
+                tier=2,
+                start_at=datetime(2000, 1, 1, tzinfo=timezone.utc),
+            )
+        ],
+    ) if is_member else None
+    adapter = AgentAdapterStub()
+    service = AgentService(adapter)
+
+    result = await service.handle_message(
+        session_id="session-1",
+        user_name="Platform Name",
+        question="question",
+        timestamp=123.0,
+        channel_id="channel-1",
+        platform=platform,
+        account_id="account-1",
+        member=member,
+        correlation_id="request-1",
+    )
+
+    role = "動手實作" if is_member else "非社員"
+    assert adapter.requests == [
+        AgentRequest(
+            session_id="session-1",
+            user_name="Platform Name",
+            question="question",
+            user_role=[role] if platform == "Discord" else role,
+            timestamp=123.0,
+            channel_id="channel-1",
+            platform=platform,
+            account_id="account-1",
+            member=member,
+            correlation_id="request-1",
+        )
+    ]
+    assert adapter.requests[0].member is member
+    assert result.text == "正常回覆"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("response", ["", " \n\t", "[NO_RESPONSE]", "[NO_RESPONSE:🙏]"])
+async def test_handle_message_rejects_empty_replies_but_allows_no_response(response):
+    service = AgentService(AgentAdapterStub(response))
+
+    invocation = service.handle_message(
+        session_id="session-1",
+        user_name="Platform Name",
+        question="question",
+        timestamp=123.0,
+        channel_id="channel-1",
+        platform="LINE",
+        account_id="account-1",
+        member=None,
+        correlation_id="request-1",
+    )
+
+    if not response.strip():
+        with pytest.raises(ValueError, match="Agent returned an empty reply"):
+            await invocation
+    else:
+        result = await invocation
+        assert result.should_reply is False
+        assert result.reaction_emoji == ("🙏" if "🙏" in response else None)
