@@ -133,11 +133,11 @@ def get_fb_user_profile(sender_id):
         return None
 
 
-def send_message(recipient_id, text, correlation_id=None) -> bool:
+def _deliver(payload, *, failure_fields, success_fields) -> bool:
+    # Callers keep operation-specific log fields separate from the private payload.
     url = (
         f"https://graph.facebook.com/v18.0/me/messages?access_token={PAGE_ACCESS_TOKEN}"
     )
-    payload = {"recipient": {"id": recipient_id}, "message": {"text": text}}
     headers = {"Content-Type": "application/json"}
     try:
         response = requests.post(url, headers=headers, json=payload, timeout=10)
@@ -148,10 +148,8 @@ def send_message(recipient_id, text, correlation_id=None) -> bool:
                 level="warning",
                 platform="Facebook",
                 status="failure",
-                correlation_id=correlation_id,
-                recipient_id=recipient_id,
-                operation="send_message",
                 http_status=response.status_code,
+                **failure_fields,
             )
             return False
         else:
@@ -160,8 +158,7 @@ def send_message(recipient_id, text, correlation_id=None) -> bool:
                 "facebook_webhook",
                 platform="Facebook",
                 status="success",
-                correlation_id=correlation_id,
-                recipient_id=recipient_id,
+                **success_fields,
             )
             return True
     except requests.exceptions.RequestException as e:
@@ -171,19 +168,24 @@ def send_message(recipient_id, text, correlation_id=None) -> bool:
             level="error",
             platform="Facebook",
             status="error",
-            correlation_id=correlation_id,
-            recipient_id=recipient_id,
-            operation="send_message",
             error=e,
+            **failure_fields,
         )
         return False
 
 
+def send_message(recipient_id, text, correlation_id=None) -> bool:
+    payload = {"recipient": {"id": recipient_id}, "message": {"text": text}}
+    fields = {"correlation_id": correlation_id, "recipient_id": recipient_id}
+    return _deliver(
+        payload,
+        failure_fields={**fields, "operation": "send_message"},
+        success_fields=fields,
+    )
+
+
 def send_reaction(recipient_id, mid, emoji, correlation_id=None) -> bool:
     """Send a reaction emoji to a specific message via FB Graph API."""
-    url = (
-        f"https://graph.facebook.com/v18.0/me/messages?access_token={PAGE_ACCESS_TOKEN}"
-    )
     payload = {
         "recipient": {"id": recipient_id},
         "sender_action": "react",
@@ -192,49 +194,16 @@ def send_reaction(recipient_id, mid, emoji, correlation_id=None) -> bool:
             "reaction": emoji,
         },
     }
-    headers = {"Content-Type": "application/json"}
-    try:
-        response = requests.post(url, headers=headers, json=payload, timeout=10)
-        if response.status_code != 200:
-            log_event(
-                "external_send_failure",
-                "facebook_webhook",
-                level="warning",
-                platform="Facebook",
-                status="failure",
-                correlation_id=correlation_id,
-                recipient_id=recipient_id,
-                message_id=mid,
-                operation="send_reaction",
-                http_status=response.status_code,
-            )
-            return False
-        else:
-            log_event(
-                "reply_sent",
-                "facebook_webhook",
-                platform="Facebook",
-                status="success",
-                correlation_id=correlation_id,
-                recipient_id=recipient_id,
-                message_id=mid,
-                reply_type="reaction",
-            )
-            return True
-    except requests.exceptions.RequestException as e:
-        log_event(
-            "external_send_failure",
-            "facebook_webhook",
-            level="error",
-            platform="Facebook",
-            status="error",
-            correlation_id=correlation_id,
-            recipient_id=recipient_id,
-            message_id=mid,
-            operation="send_reaction",
-            error=e,
-        )
-        return False
+    fields = {
+        "correlation_id": correlation_id,
+        "recipient_id": recipient_id,
+        "message_id": mid,
+    }
+    return _deliver(
+        payload,
+        failure_fields={**fields, "operation": "send_reaction"},
+        success_fields={**fields, "reply_type": "reaction"},
+    )
 
 
 async def process_message_task(
