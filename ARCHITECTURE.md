@@ -18,13 +18,7 @@ Discord / Facebook / LINE / Local chat
     Payload MCP  BM25 + FAISS   Discord / FB / LINE
 ```
 
-Discord、Facebook 與 LINE gateway 查詢會員與平台顯示名稱後，共用
-`AgentService.handle_message()` 決定角色、建立 `AgentRequest` 並檢查回覆不能為空。
-本地聊天保留直接呼叫 `handle(AgentRequest)` 的方式與測試身分驗證。
-Gateway 保留事件過濾、會員查詢失敗策略、loading／typing、配送與配送後的聊天紀錄；
-gateway metrics 也由平台在配送完成後結算，不以 Agent 生成成功視為配送成功。
-Discord 會員查詢失敗會降級繼續；LINE／Facebook 則中止當次處理。
-LINE 不配送使用上限提示；Discord FAQ 不寫入聊天紀錄。
+平台 gateway 查詢使用者身分後，建立 `AgentRequest` 交給 Agent。
 Agent 管理對話記憶、用量與工具呼叫，透過 Ian MCP 搜尋資料或執行操作。
 每日提醒則由 scheduler 直接呼叫 application services，不經 LLM。
 
