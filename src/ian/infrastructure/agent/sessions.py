@@ -28,11 +28,11 @@ sessions: dict[str, dict] = {}
 sessions_lock = threading.Lock()
 
 
-def clear_session_if_timeout(session_id: str, current_timestamp: float):
-    """若 session 已逾時則清除。需在持有 sessions_lock 時呼叫。"""
-    if session_id in sessions:
-        last_time = sessions[session_id].get("last_interaction_time")
-        if last_time and (current_timestamp - last_time > TIMEOUT_SECONDS):
+def clear_expired_sessions(current_timestamp: float):
+    """Clear all expired sessions. Caller must hold sessions_lock."""
+    for session_id, session in list(sessions.items()):
+        last_time = session.get("last_interaction_time")
+        if last_time is not None and (current_timestamp - last_time > TIMEOUT_SECONDS):
             sessions.pop(session_id)
             log_event(
                 "session_expired",
@@ -40,7 +40,7 @@ def clear_session_if_timeout(session_id: str, current_timestamp: float):
                 status="cleared",
                 session_id=session_id,
             )
-        elif not last_time:
+        elif last_time is None:
             log_event(
                 "session_invalid",
                 "agent_sessions",

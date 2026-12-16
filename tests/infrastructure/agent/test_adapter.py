@@ -168,7 +168,9 @@ async def test_agent_request_queues_one_summary_including_all_tool_retries(
     monkeypatch.setattr(runtime, "start_dispatcher", lambda *_args: None)
     monkeypatch.setattr(runtime, "check_and_update_usage", lambda _id: True)
     monkeypatch.setattr(runtime, "detect_prompt_injection", lambda _text: False)
-    monkeypatch.setattr(sessions, "sessions", {})
+    monkeypatch.setattr(sessions, "sessions", {
+        "abandoned-session": {"last_interaction_time": 1.0},
+    })
     monkeypatch.setattr(
         runtime,
         "ChatGoogleGenerativeAI",
@@ -186,6 +188,7 @@ async def test_agent_request_queues_one_summary_including_all_tool_retries(
     correlations = []
 
     async def invoke(_input, config):
+        assert "abandoned-session" not in sessions.sessions
         session_id = config["configurable"]["thread_id"]
         caller = current_caller.get()
         assert caller is not None
