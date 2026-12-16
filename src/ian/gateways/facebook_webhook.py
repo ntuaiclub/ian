@@ -25,7 +25,6 @@ from uuid import uuid4
 
 import requests
 
-from ian.application.agent import AgentRequest
 from ian.application.metrics import GatewayRequest
 from ian.bootstrap import get_application
 from ian.config import PAGE_ACCESS_TOKEN
@@ -255,9 +254,6 @@ async def process_message_task(
             or (member.name if member else None)
             or "FB訪客"
         )
-        roles = member.member_role() if member else "非社員"
-        account_id = sender_id
-
         log_event(
             "agent_invoked",
             "facebook_webhook",
@@ -268,25 +264,20 @@ async def process_message_task(
             message_length=len(user_message),
         )
         observation.stage = "agent"
-        agent_result = await agent_service.handle(
-            AgentRequest(
+        try:
+            agent_result = await agent_service.handle_message(
                 session_id=sender_id,
                 user_name=user_name,
                 question=user_message,
-                user_role=roles,
                 timestamp=time.time(),
                 channel_id="NaN",
                 platform="FB",
-                account_id=account_id,
+                account_id=sender_id,
                 member=member,
                 correlation_id=correlation_id,
             )
-        )
-
-        await send_typing_indicator(sender_id, "typing_off", correlation_id)
-
-        if agent_result.should_reply and not agent_result.text.strip():
-            raise ValueError("Agent returned an empty reply")
+        finally:
+            await send_typing_indicator(sender_id, "typing_off", correlation_id)
 
         observation.stage = "delivery"
         if not agent_result.should_reply:

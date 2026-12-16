@@ -26,7 +26,6 @@ import requests
 from linebot import LineBotApi, WebhookHandler
 from linebot.models import MessageEvent, TextMessage, TextSendMessage
 
-from ian.application.agent import AgentRequest
 from ian.application.metrics import GatewayRequest
 from ian.bootstrap import get_application
 from ian.config import (
@@ -245,8 +244,6 @@ async def process_line_message_task(
             or (member.name if member else None)
             or f"LINE_{user_id[:8]}"
         )
-        roles = member.member_role() if member else "非社員"
-
         log_event(
             "agent_invoked",
             "line_webhook",
@@ -258,19 +255,16 @@ async def process_line_message_task(
             message_length=len(user_message),
         )
         observation.stage = "agent"
-        agent_result = await agent_service.handle(
-            AgentRequest(
-                session_id=user_id,
-                user_name=user_name,
-                question=user_message,
-                user_role=roles,
-                timestamp=time.time(),
-                channel_id=str(chat_id),
-                platform="LINE",
-                account_id=user_id,
-                member=member,
-                correlation_id=correlation_id,
-            )
+        agent_result = await agent_service.handle_message(
+            session_id=user_id,
+            user_name=user_name,
+            question=user_message,
+            timestamp=time.time(),
+            channel_id=str(chat_id),
+            platform="LINE",
+            account_id=user_id,
+            member=member,
+            correlation_id=correlation_id,
         )
 
         if not agent_result.should_reply or agent_result.reason == "usage_limit":
@@ -292,9 +286,6 @@ async def process_line_message_task(
             for chunk in split_message_chunks(agent_result.text)
             if chunk.strip()
         ]
-
-        if not line_messages:
-            raise ValueError("Agent returned an empty reply")
 
         observation.stage = "delivery"
         delivered = await _reply_or_push_message(

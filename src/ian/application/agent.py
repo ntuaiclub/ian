@@ -24,7 +24,7 @@ from typing import Protocol
 from uuid import uuid4
 
 from ian.application.metrics import ApplicationMetrics, NO_OP_METRICS
-from ian.domain.members import User
+from ian.domain.members import MemberTier, Platform, User
 from ian.domain.injection import INJECTION_REJECTION_MSG
 from ian.domain.urls import parse_no_response
 
@@ -84,6 +84,41 @@ class AgentService:
     ):
         self.adapter = adapter
         self.metrics = metrics
+
+    async def handle_message(
+        self,
+        *,
+        session_id: str,
+        user_name: str,
+        question: str,
+        timestamp: float,
+        channel_id: str,
+        platform: str,
+        account_id: str,
+        member: User | None,
+        correlation_id: str,
+    ) -> AgentResult:
+        """Build a platform request and reject empty replies before delivery."""
+        role = member.member_role() if member else MemberTier.NON_MEMBER.label
+        # Preserve the role representation already used in each platform's prompt.
+        user_role = [role] if Platform.parse(platform) is Platform.DISCORD else role
+        result = await self.handle(
+            AgentRequest(
+                session_id=session_id,
+                user_name=user_name,
+                question=question,
+                user_role=user_role,
+                timestamp=timestamp,
+                channel_id=channel_id,
+                platform=platform,
+                account_id=account_id,
+                member=member,
+                correlation_id=correlation_id,
+            )
+        )
+        if result.should_reply and not result.text.strip():
+            raise ValueError("Agent returned an empty reply")
+        return result
 
     async def handle(self, request: AgentRequest) -> AgentResult:
         started_at = time.monotonic()
