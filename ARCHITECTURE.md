@@ -55,6 +55,7 @@ Application 不依賴 infrastructure、gateway 或外部 SDK。
   應另設可信身分簽發服務；上游服務 API key 不能取代逐操作授權。
 - **社員與活動**：ntuai.dev Payload MCP 的 Users、Memberships、Events 是唯一來源。
   Repository 負責欄位 allowlist 與 schema 驗證，application 負責業務規則。
+  活動欄位 allowlist 須保留搜尋與格式化所需的 metadata，供活動查詢與通知使用。
 - **身分綁定**：以已驗證 Email 與有效會籍綁定平台帳號；更新後讀回確認。
 - **活動權限**：依有效 Membership tier 與 Event `minimumTier` 判斷，
   不採信使用者自述或模型推測的角色。

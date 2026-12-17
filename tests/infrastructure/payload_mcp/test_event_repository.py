@@ -24,6 +24,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from ian.application.events import EventService
 from ian.infrastructure.payload_mcp.event_repository import (
     EVENT_SELECT,
     EventSchemaError,
@@ -77,6 +78,51 @@ async def test_find_by_id_uses_event_allowlist_and_published_filter():
     assert json.loads(arguments["select"]) == EVENT_SELECT
     assert "checkIns" not in json.loads(arguments["select"])
     assert json.loads(arguments["where"]) == {"_status": {"equals": "published"}}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lookup", ["find_by_id", "list_published"])
+async def test_repository_preserves_metadata_when_upstream_applies_select(lookup):
+    metadata = {
+        "speaker": "Ada",
+        "category": "Workshop",
+        "audience": "All members",
+        "enableLivestream": True,
+        "enableRecording": True,
+        "nonMemberFee": 100,
+        "onlineURL": "https://example.com/meeting",
+        "notes": "Bring a laptop",
+    }
+    document = event_document(42, **metadata, checkIns=[{"id": 1}])
+    selected_fields = {}
+
+    class ProjectingCaller:
+        async def call_tool(self, name: str, arguments: dict) -> str:
+            selected_fields.update(json.loads(arguments["select"]))
+            return mcp_text(
+                {
+                    key: value
+                    for key, value in document.items()
+                    if selected_fields.get(key)
+                }
+            )
+
+    repository = PayloadMcpEventRepository(ProjectingCaller())
+    if lookup == "find_by_id":
+        event = await repository.find_by_id(42)
+    else:
+        events = await repository.list_published()
+        assert len(events) == 1
+        event = events[0]
+
+    assert event is not None
+    assert event.model_dump(mode="json", include=set(metadata)) == metadata
+    assert "checkIns" not in selected_fields
+    formatted = EventService.format_event(event)
+    assert "Ada" in formatted
+    assert "https://example.com/meeting" in formatted
+    assert "100" in formatted
+    assert "Bring a laptop" in formatted
 
 
 @pytest.mark.asyncio
