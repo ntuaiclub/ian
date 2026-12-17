@@ -24,6 +24,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from ian.application.events import EventService
 from ian.infrastructure.payload_mcp.event_repository import (
     EVENT_SELECT,
     EventSchemaError,
@@ -40,6 +41,14 @@ def event_document(event_id: int = 1, **overrides) -> dict:
         "title": f"Event {event_id}",
         "startDate": "2026-08-01T19:00:00+08:00",
         "endDate": "2026-08-01T21:00:00+08:00",
+        "speaker": "Ada",
+        "category": "Workshop",
+        "audience": "All members",
+        "enableLivestream": True,
+        "enableRecording": True,
+        "nonMemberFee": 100,
+        "onlineURL": "https://example.com/meeting",
+        "notes": "Bring a laptop",
         "slug": f"event-{event_id}",
         "_status": "published",
     }
@@ -54,23 +63,41 @@ def mcp_text(*documents: dict) -> str:
 
 
 class QueueCaller:
-    def __init__(self, *responses: str):
+    def __init__(self, *responses: list[dict]):
         self.responses = deque(responses)
         self.calls: list[tuple[str, dict]] = []
 
     async def call_tool(self, name: str, arguments: dict) -> str:
         self.calls.append((name, arguments))
-        return self.responses.popleft()
+        selected_fields = json.loads(arguments["select"])
+        return mcp_text(
+            *(
+                {
+                    key: value
+                    for key, value in document.items()
+                    if selected_fields.get(key)
+                }
+                for document in self.responses.popleft()
+            )
+        )
 
 
 @pytest.mark.asyncio
 async def test_find_by_id_uses_event_allowlist_and_published_filter():
-    caller = QueueCaller(mcp_text(event_document(42)))
+    caller = QueueCaller([event_document(42, checkIns=[{"id": 1}])])
 
     event = await PayloadMcpEventRepository(caller).find_by_id(42)
 
     assert event is not None
     assert event.id == 42
+    assert event.speaker == "Ada"
+    assert event.category == "Workshop"
+    assert event.audience == "All members"
+    assert event.enableLivestream is True
+    assert event.enableRecording is True
+    assert event.nonMemberFee == 100
+    assert str(event.onlineURL) == "https://example.com/meeting"
+    assert event.notes == "Bring a laptop"
     tool, arguments = caller.calls[0]
     assert tool == "findEvents"
     assert arguments["depth"] == 0
@@ -79,13 +106,20 @@ async def test_find_by_id_uses_event_allowlist_and_published_filter():
     assert json.loads(arguments["where"]) == {"_status": {"equals": "published"}}
 
 
+    formatted = EventService.format_event(event)
+    assert "Ada" in formatted
+    assert "https://example.com/meeting" in formatted
+    assert "100" in formatted
+    assert "Bring a laptop" in formatted
+
+
 @pytest.mark.asyncio
 async def test_list_published_applies_utc_date_bounds_and_sorts_results():
     caller = QueueCaller(
-        mcp_text(
+        [
             event_document(2, startDate="2026-08-01T20:00:00+08:00"),
             event_document(1, startDate="2026-08-01T19:00:00+08:00"),
-        )
+        ]
     )
     repository = PayloadMcpEventRepository(caller)
 
@@ -95,6 +129,8 @@ async def test_list_published_applies_utc_date_bounds_and_sorts_results():
     )
 
     assert [event.id for event in events] == [1, 2]
+    assert events[0].speaker == "Ada"
+    assert str(events[0].onlineURL) == "https://example.com/meeting"
     where = json.loads(caller.calls[0][1]["where"])
     assert where["_status"] == {"equals": "published"}
     assert where["startDate"] == {
@@ -109,7 +145,7 @@ async def test_list_published_fetches_next_page_based_on_raw_page_size(invalid_f
     first_page = [event_document(index) for index in range(1, 101)]
     if invalid_first:
         first_page[0]["title"] = " "
-    caller = QueueCaller(mcp_text(*first_page), mcp_text(event_document(101)))
+    caller = QueueCaller(first_page, [event_document(101)])
 
     events = await PayloadMcpEventRepository(caller).list_published()
 
@@ -126,7 +162,7 @@ async def test_list_published_fetches_next_page_based_on_raw_page_size(invalid_f
     ],
 )
 async def test_find_by_id_rejects_invalid_or_mismatched_document(document):
-    caller = QueueCaller(mcp_text(document))
+    caller = QueueCaller([document])
 
     with pytest.raises(EventSchemaError):
         await PayloadMcpEventRepository(caller).find_by_id(42)
@@ -134,7 +170,7 @@ async def test_find_by_id_rejects_invalid_or_mismatched_document(document):
 
 @pytest.mark.asyncio
 async def test_repository_skips_invalid_documents_and_keeps_valid_events():
-    caller = QueueCaller(mcp_text(event_document(1, title=" "), event_document(2)))
+    caller = QueueCaller([event_document(1, title=" "), event_document(2)])
 
     events = await PayloadMcpEventRepository(caller).list_published()
 
