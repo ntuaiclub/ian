@@ -19,19 +19,11 @@
 #
 
 import json
-import warnings
 
 import pytest
-from linebot.exceptions import InvalidSignatureError
 
 from ian.gateways import facebook_webhook, line_webhook, webhook_server
 from ian.infrastructure.health import PlatformConfiguration
-
-
-def _invalid_signature_error():
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        return InvalidSignatureError("private signature")
 
 
 def test_webhook_post_delegates_facebook_messages(monkeypatch):
@@ -161,17 +153,17 @@ def test_webhook_runner_configures_platform_before_starting_server(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    ("error_factory", "expected_event", "expected_status", "response_status"),
+    ("handler_error", "expected_event", "expected_status", "response_status"),
     [
         pytest.param(
-            _invalid_signature_error,
+            None,
             "request_rejected",
             "invalid_signature",
             400,
             id="invalid-signature",
         ),
         pytest.param(
-            lambda: RuntimeError("private callback body"),
+            RuntimeError("private callback body"),
             "request_failed",
             "error",
             200,
@@ -182,23 +174,22 @@ def test_webhook_runner_configures_platform_before_starting_server(monkeypatch):
 def test_line_callback_emits_structured_failure_event(
     monkeypatch,
     capsys,
-    error_factory,
+    handler_error,
     expected_event,
     expected_status,
     response_status,
 ):
-    error = error_factory()
+    if handler_error is not None:
+        def fail(*_args):
+            raise handler_error
 
-    def fail(*_args):
-        raise error
-
-    monkeypatch.setattr(line_webhook.line_handler, "handle", fail)
+        monkeypatch.setattr(line_webhook.line_handler, "handle", fail)
     webhook_server.configure_platforms("line")
 
     try:
         response = webhook_server.app.test_client().post(
             "/line/callback",
-            data="private callback body",
+            json={"destination": "private callback body", "events": []},
             headers={"X-Line-Signature": "private signature"},
         )
     finally:

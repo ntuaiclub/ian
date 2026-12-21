@@ -21,7 +21,7 @@
 from datetime import datetime
 
 from flask import Flask, abort, request
-from linebot.exceptions import InvalidSignatureError
+from linebot.v3.exceptions import InvalidSignatureError
 
 from ian.config import FB_VERIFY_TOKEN
 from ian.domain.time import TZ_TPE

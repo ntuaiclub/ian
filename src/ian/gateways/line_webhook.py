@@ -23,8 +23,16 @@ import threading
 import time
 
 import requests
-from linebot import LineBotApi, WebhookHandler
-from linebot.models import MessageEvent, TextMessage, TextSendMessage
+from linebot.v3.messaging import (
+    ApiClient,
+    Configuration,
+    MessagingApi,
+    PushMessageRequest,
+    ReplyMessageRequest,
+    TextMessage,
+)
+from linebot.v3.webhook import WebhookHandler
+from linebot.v3.webhooks.models import MessageEvent, TextMessageContent
 
 from ian.application.metrics import GatewayRequest
 from ian.bootstrap import get_application
@@ -37,7 +45,12 @@ from ian.domain.members import Platform
 from ian.domain.messages import split_message_chunks
 from ian.utils.logging import elapsed_ms, hash_identifier, log_event
 
-line_bot_api = LineBotApi(LINE_CHANNEL_ACCESS_TOKEN)
+# Keep the legacy SDK's five-second connect/read timeouts and no retries.
+_LINE_API_TIMEOUT = (5, 5)
+_line_api_config = Configuration(access_token=LINE_CHANNEL_ACCESS_TOKEN)
+# The SDK forwards this to urllib3, where False disables retries.
+_line_api_config.retries = False  # pyright: ignore[reportAttributeAccessIssue]
+line_bot_api = MessagingApi(ApiClient(_line_api_config))
 line_handler = WebhookHandler(LINE_CHANNEL_SECRET)
 
 application = get_application()
@@ -49,7 +62,7 @@ metrics_service = application.metrics
 
 def get_line_user_profile(user_id):
     try:
-        profile = line_bot_api.get_profile(user_id)
+        profile = line_bot_api.get_profile(user_id, _request_timeout=_LINE_API_TIMEOUT)
         return profile.display_name
     except Exception as e:
         log_event(
@@ -94,7 +107,7 @@ async def _send_loading_indicator(chat_id: str, correlation_id: str) -> None:
 async def _reply_or_push_message(
     reply_token: str,
     chat_id: str,
-    messages: list[TextSendMessage],
+    messages: list[TextMessage],
     *,
     user_id: str,
     started_at: float,
@@ -104,7 +117,13 @@ async def _reply_or_push_message(
     delivery_status = "success"
 
     try:
-        await asyncio.to_thread(line_bot_api.reply_message, reply_token, messages)
+        await asyncio.to_thread(
+            line_bot_api.reply_message,
+            ReplyMessageRequest(
+                replyToken=reply_token, messages=messages, notificationDisabled=False,
+            ),
+            _request_timeout=_LINE_API_TIMEOUT,
+        )
     except Exception as reply_error:
         log_event(
             "external_send_failure",
@@ -121,7 +140,16 @@ async def _reply_or_push_message(
         )
 
         try:
-            await asyncio.to_thread(line_bot_api.push_message, chat_id, messages)
+            await asyncio.to_thread(
+                line_bot_api.push_message,
+                PushMessageRequest(
+                    to=chat_id,
+                    messages=messages,
+                    notificationDisabled=False,
+                    customAggregationUnits=None,
+                ),
+                _request_timeout=_LINE_API_TIMEOUT,
+            )
         except Exception as push_error:
             log_event(
                 "external_send_failure",
@@ -155,7 +183,7 @@ async def _reply_or_push_message(
     return True
 
 
-@line_handler.add(MessageEvent, message=TextMessage)
+@line_handler.add(MessageEvent, message=TextMessageContent)
 def handle_line_message(event):
     # Get user's info
     user_text = event.message.text
@@ -191,7 +219,16 @@ def handle_line_message(event):
         observation.stage = "delivery"
         try:
             line_bot_api.reply_message(
-                event.reply_token, TextSendMessage(text="請輸入您的問題！")
+                ReplyMessageRequest(
+                    replyToken=event.reply_token,
+                    messages=[
+                        TextMessage(
+                            text="請輸入您的問題！", quickReply=None, quoteToken=None,
+                        )
+                    ],
+                    notificationDisabled=False,
+                ),
+                _request_timeout=_LINE_API_TIMEOUT,
             )
             observation.finish("rejected")
         finally:
@@ -282,7 +319,7 @@ async def process_line_message_task(
             return
 
         line_messages = [
-            TextSendMessage(text=chunk)
+            TextMessage(text=chunk, quickReply=None, quoteToken=None)
             for chunk in split_message_chunks(agent_result.text)
             if chunk.strip()
         ]

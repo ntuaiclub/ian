@@ -19,13 +19,16 @@
 #
 
 import asyncio
+import base64
+import hmac
 import json
 from types import SimpleNamespace
 
 import pytest
+from linebot.v3.webhook import WebhookParser
 
-from ian.gateways import line_webhook
 from ian.application.agent import AgentResult
+from ian.gateways import line_webhook, webhook_server
 
 
 def _event(text, *, group_id=None):
@@ -79,12 +82,16 @@ def test_handle_line_message_skips_non_whitelisted_group(monkeypatch, capsys):
 
 
 @pytest.mark.parametrize("text", ["", "   "])
-def test_handle_line_message_replies_to_empty_message(monkeypatch, text):
+def test_signed_line_callback_replies_to_empty_message(monkeypatch, text):
+    secret = b"line-test-secret"
+    monkeypatch.setattr(
+        line_webhook.line_handler, "parser", WebhookParser(secret.decode())
+    )
     replies = []
     monkeypatch.setattr(
         line_webhook.line_bot_api,
         "reply_message",
-        lambda token, message: replies.append((token, message.text)),
+        lambda request, **_kwargs: replies.append(request),
     )
     monkeypatch.setattr(
         line_webhook.requests,
@@ -94,9 +101,31 @@ def test_handle_line_message_replies_to_empty_message(monkeypatch, text):
         ),
     )
 
-    line_webhook.handle_line_message(_event(text))
+    body = json.dumps({
+        "destination": "bot-id",
+        "events": [{
+            "type": "message",
+            "mode": "active",
+            "timestamp": 1,
+            "webhookEventId": "event-id",
+            "deliveryContext": {"isRedelivery": False},
+            "source": {"type": "user", "userId": "user-1"},
+            "replyToken": "reply-token",
+            "message": {
+                "type": "text", "id": "message-id", "text": text,
+                "quoteToken": "quote-token",
+            },
+        }],
+    }).encode()
+    signature = base64.b64encode(hmac.digest(secret, body, "sha256")).decode()
+    response = webhook_server.app.test_client().post(
+        "/line/callback", data=body, headers={"X-Line-Signature": signature}
+    )
 
-    assert replies == [("reply-token", "請輸入您的問題！")]
+    assert response.status_code == 200
+    reply, = replies
+    assert reply.reply_token == "reply-token"
+    assert [message.text for message in reply.messages] == ["請輸入您的問題！"]
 
 
 def test_handle_line_message_defers_loading_api_to_background_task(monkeypatch):
@@ -136,7 +165,11 @@ def _stub_line_task(monkeypatch, agent_result, *, history_outcome=True):
     async def find_member(*_args):
         return None
 
-    monkeypatch.setattr(line_webhook, "get_line_user_profile", lambda _id: "Alice")
+    def get_profile(user_id, **_kwargs):
+        assert user_id == "user-1"
+        return SimpleNamespace(display_name="Alice")
+
+    monkeypatch.setattr(line_webhook.line_bot_api, "get_profile", get_profile)
     monkeypatch.setattr(
         line_webhook.member_service, "find_user_by_platform", find_member
     )
@@ -144,12 +177,12 @@ def _stub_line_task(monkeypatch, agent_result, *, history_outcome=True):
     monkeypatch.setattr(
         line_webhook.line_bot_api,
         "reply_message",
-        lambda token, messages: replies.append((token, messages)),
+        lambda request, **_kwargs: replies.append(request),
     )
     monkeypatch.setattr(
         line_webhook.line_bot_api,
         "push_message",
-        lambda chat_id, messages: replies.append((f"push:{chat_id}", messages)),
+        lambda request, **_kwargs: replies.append(request),
     )
     monkeypatch.setattr(
         line_webhook,
@@ -248,10 +281,9 @@ def test_process_line_message_task_replies_with_chunks_despite_history_failure(
         )
     )
 
-    assert len(replies) == 1
-    token, messages = replies[0]
-    assert token == "reply-token"
-    assert [message.text for message in messages] == ["x" * 2000, "x"]
+    reply, = replies
+    assert reply.reply_token == "reply-token"
+    assert [message.text for message in reply.messages] == ["x" * 2000, "x"]
     assert history == [
         {
             "platform": line_webhook.Platform.LINE,
@@ -305,7 +337,9 @@ def test_process_line_message_task_falls_back_to_push_message(
     monkeypatch.setattr(
         line_webhook.line_bot_api,
         "reply_message",
-        lambda *_args: (_ for _ in ()).throw(RuntimeError("private LINE detail")),
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            RuntimeError("private LINE detail")
+        ),
     )
 
     asyncio.run(
@@ -314,7 +348,9 @@ def test_process_line_message_task_falls_back_to_push_message(
         )
     )
 
-    assert replies[0][0] == "push:chat-1"
+    push, = replies
+    assert push.to == "chat-1"
+    assert [message.text for message in push.messages] == ["private agent reply"]
     assert history == [
         {
             "platform": line_webhook.Platform.LINE,
@@ -357,12 +393,16 @@ def test_process_line_message_task_logs_push_fallback_failure_without_private_da
     monkeypatch.setattr(
         line_webhook.line_bot_api,
         "reply_message",
-        lambda *_args: (_ for _ in ()).throw(RuntimeError("private reply detail")),
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            RuntimeError("private reply detail")
+        ),
     )
     monkeypatch.setattr(
         line_webhook.line_bot_api,
         "push_message",
-        lambda *_args: (_ for _ in ()).throw(RuntimeError("private push detail")),
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            RuntimeError("private push detail")
+        ),
     )
 
     asyncio.run(
