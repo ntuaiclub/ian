@@ -232,10 +232,11 @@ def test_observability_collection_chain(monkeypatch, capsys):
                 return post(url, **kwargs)
 
             monkeypatch.setattr(facebook_webhook.requests, "post", local_post)
-            def line_send(_target, messages):
+            def line_send(request, **_kwargs):
                 response = post(
                     stub_url + "/line",
-                    json={"texts": [message.text for message in messages]}, timeout=10,
+                    json={"texts": [message.text for message in request.messages]},
+                    timeout=10,
                 )
                 response.raise_for_status()
 
