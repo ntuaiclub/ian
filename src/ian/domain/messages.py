@@ -22,12 +22,12 @@ def split_message_chunks(
     text: str,
     *,
     max_length: int = 2000,
-    max_chunks: int = 5,
+    max_chunks: int | None = 5,
 ) -> list[str]:
     """Split text into platform-sized chunks, preserving paragraphs when possible."""
     if max_length <= 0:
         raise ValueError("max_length must be positive")
-    if max_chunks <= 0:
+    if max_chunks is not None and max_chunks <= 0:
         return []
 
     chunks: list[str] = []
@@ -52,13 +52,14 @@ def split_message_chunks(
             chunks.append(current_chunk.strip())
             current_chunk = paragraph
 
-        if len(chunks) >= max_chunks:
+        if max_chunks is not None and len(chunks) >= max_chunks:
             return chunks[:max_chunks]
 
     if current_chunk:
         chunks.append(current_chunk.strip())
 
-    return [chunk for chunk in chunks if chunk.strip()][:max_chunks]
+    chunks = [chunk for chunk in chunks if chunk.strip()]
+    return chunks if max_chunks is None else chunks[:max_chunks]
 
 
 def _split_long_paragraph(paragraph: str, max_length: int) -> list[str]:

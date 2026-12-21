@@ -41,3 +41,13 @@ def test_split_message_chunks_limits_max_chunks_and_omits_blank_chunks():
     text = "one\n\n\n\ntwo\n\nthree\n\nfour"
 
     assert split_message_chunks(text, max_length=5, max_chunks=2) == ["one", "two"]
+
+
+def test_split_message_chunks_can_return_every_chunk():
+    text = "x" * 10001
+
+    chunks = split_message_chunks(text, max_chunks=None)
+
+    assert len(chunks) == 6
+    assert all(len(chunk) <= 2000 for chunk in chunks)
+    assert "".join(chunks) == text

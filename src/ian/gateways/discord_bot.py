@@ -28,6 +28,7 @@ from ian.application.metrics import GatewayRequest
 from ian.bootstrap import get_application
 from ian.config import DISCORD_BOT_TOKEN
 from ian.domain.members import Platform
+from ian.domain.messages import split_message_chunks
 from ian.utils.logging import elapsed_ms, hash_identifier, log_event
 
 application = get_application()
@@ -124,7 +125,8 @@ async def _answer_question(interaction: discord.Interaction, prompt: str, *, sou
             )
             return
 
-        await interaction.followup.send(result.text)
+        for chunk in split_message_chunks(result.text, max_chunks=None):
+            await interaction.followup.send(chunk)
 
         observation.finish(
             result.outcome,

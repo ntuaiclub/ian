@@ -351,3 +351,86 @@ def test_faq_uses_shared_entry_without_recording_history(monkeypatch):
     interaction.response.defer.assert_awaited_once_with(ephemeral=True)
     interaction.followup.send.assert_awaited_once_with("answer")
     history.record.assert_not_called()
+
+
+@pytest.mark.parametrize("answer_length", [2001, 10001])
+def test_ask_sends_long_answers_in_order(monkeypatch, answer_length):
+    sent_messages = []
+    history_calls = []
+
+    async def find_member(*_args):
+        return None
+
+    async def handle_agent(_request):
+        return AgentResult(text="x" * answer_length, should_reply=True)
+
+    def record_history(**kwargs):
+        history_calls.append(kwargs)
+        return True
+
+    monkeypatch.setattr(
+        discord_bot,
+        "member_service",
+        SimpleNamespace(find_user_by_platform=find_member),
+    )
+    monkeypatch.setattr(discord_bot.agent_service, "handle", handle_agent)
+    monkeypatch.setattr(
+        discord_bot,
+        "chat_history_service",
+        SimpleNamespace(record=record_history),
+    )
+
+    asyncio.run(discord_bot.ask.callback(_interaction(sent_messages), "question"))
+
+    assert sent_messages
+    assert all(len(chunk) <= 2000 for chunk in sent_messages)
+    assert "".join(sent_messages) == "x" * answer_length
+    assert len(history_calls) == 1
+    assert history_calls[0]["bot_response"] == "x" * answer_length
+
+
+def test_ask_does_not_record_history_when_a_later_chunk_fails(monkeypatch):
+    sent_messages = []
+    attempted_lengths = []
+    history_calls = []
+
+    async def find_member(*_args):
+        return None
+
+    async def handle_agent(_request):
+        return AgentResult(text="x" * 6001, should_reply=True)
+
+    async def send(message):
+        attempted_lengths.append(len(message))
+        if len(message) > 2000:
+            raise RuntimeError("Discord rejected an oversized message")
+        if message == "⚠️ Error.":
+            sent_messages.append(message)
+            return
+        sent_messages.append(message)
+        if len(sent_messages) == 3:
+            raise RuntimeError("third chunk failed")
+
+    def record_history(**kwargs):
+        history_calls.append(kwargs)
+
+    interaction = _interaction([])
+    interaction.followup.send = send
+    interaction.response.is_done = lambda: True
+
+    monkeypatch.setattr(
+        discord_bot,
+        "member_service",
+        SimpleNamespace(find_user_by_platform=find_member),
+    )
+    monkeypatch.setattr(discord_bot.agent_service, "handle", handle_agent)
+    monkeypatch.setattr(
+        discord_bot,
+        "chat_history_service",
+        SimpleNamespace(record=record_history),
+    )
+
+    asyncio.run(discord_bot.ask.callback(interaction, "question"))
+
+    assert attempted_lengths == [2000, 2000, 2000, 9]
+    assert history_calls == []
