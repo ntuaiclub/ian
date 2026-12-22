@@ -9,7 +9,7 @@ dependencies = [
     "flask[async]",
     "requests",
     "httpx",
-    "discord",
+    "py-cord>=2.8.1,<3",
     "line-bot-sdk",
     "typer",
     "mcp[cli]<2", # FastMCP and the adapters still require the v1 API.

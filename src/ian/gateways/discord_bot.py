@@ -22,7 +22,6 @@ import time
 
 import discord
 from discord.ext import commands
-from discord import app_commands
 
 from ian.application.metrics import GatewayRequest
 from ian.bootstrap import get_application
@@ -40,14 +39,18 @@ metrics_service = application.metrics
 
 
 def _interaction_correlation_id(interaction: discord.Interaction) -> str:
+    if interaction.user is None:
+        raise ValueError("Discord interaction has no user")
     return hash_identifier(getattr(interaction, "id", None) or interaction.user.id)
 
 
 async def _answer_question(interaction: discord.Interaction, prompt: str, *, source: str):
+    user = interaction.user
+    if user is None:
+        raise ValueError("Discord interaction has no user")
     observation = GatewayRequest(metrics_service, "discord")
     started_at = observation.started_at
     correlation_id = _interaction_correlation_id(interaction)
-    user = interaction.user
 
     try:
         observation.stage = "delivery"
@@ -185,7 +188,7 @@ class FAQView(discord.ui.View):
         label="社課時間？", style=discord.ButtonStyle.secondary, custom_id="faq_time"
     )
     async def time_button(
-        self, interaction: discord.Interaction, button: discord.ui.Button
+        self, button: discord.ui.Button, interaction: discord.Interaction
     ):
         await self.ask_llm(interaction, "請問 NTUAI 的社課時間是什麼時候？")
 
@@ -193,7 +196,7 @@ class FAQView(discord.ui.View):
         label="社費多少？", style=discord.ButtonStyle.secondary, custom_id="faq_fee"
     )
     async def fee_button(
-        self, interaction: discord.Interaction, button: discord.ui.Button
+        self, button: discord.ui.Button, interaction: discord.Interaction
     ):
         await self.ask_llm(interaction, "加入 NTUAI 社團需要多少社費？")
 
@@ -203,7 +206,7 @@ class FAQView(discord.ui.View):
         custom_id="faq_ai",
     )
     async def ai_button(
-        self, interaction: discord.Interaction, button: discord.ui.Button
+        self, button: discord.ui.Button, interaction: discord.Interaction
     ):
         await self.ask_llm(interaction, "參加 NTUAI 的課程需要有 AI 基礎嗎？")
 
@@ -213,7 +216,7 @@ class FAQView(discord.ui.View):
         custom_id="faq_project",
     )
     async def project_button(
-        self, interaction: discord.Interaction, button: discord.ui.Button
+        self, button: discord.ui.Button, interaction: discord.Interaction
     ):
         await self.ask_llm(interaction, "想加入 NTUAI 的專案組需要什麼條件？")
 
@@ -221,12 +224,12 @@ class FAQView(discord.ui.View):
 intents = discord.Intents.default()
 intents.message_content = True
 
-bot = commands.Bot(command_prefix="!", intents=intents)
+bot = commands.Bot(command_prefix="!", intents=intents, auto_sync_commands=False)
 
 
 @bot.event
 async def on_ready():
-    await bot.tree.sync()
+    await bot.sync_commands()
     await agent_service.startup()
 
     log_event(
@@ -238,25 +241,29 @@ async def on_ready():
     )
 
 
-@bot.tree.command(name="ask", description="Ask Avatar.")
-@app_commands.describe(prompt="歡迎詢問 NTUAI! Ask anything about NTUAI!")
-async def ask(interaction: discord.Interaction, prompt: str):
-    await _answer_question(interaction, prompt, source="slash_command")
+@bot.slash_command(name="ask", description="Ask Avatar.")
+@discord.option("prompt", description="歡迎詢問 NTUAI! Ask anything about NTUAI!")
+async def ask(ctx: discord.ApplicationContext, prompt: str):
+    await _answer_question(ctx.interaction, prompt, source="slash_command")
 
 
-@bot.tree.command(name="faq", description="常見問題")
-async def faq(interaction: discord.Interaction):
-    await interaction.response.send_message(
+@bot.slash_command(name="faq", description="常見問題")
+async def faq(ctx: discord.ApplicationContext):
+    await ctx.interaction.response.send_message(
         "點選下方按鈕查看常見問題：", view=FAQView()
     )
 
 
-@bot.tree.command(name="clear", description="清除記憶")
-async def clear(interaction: discord.Interaction):
+@bot.slash_command(name="clear", description="清除記憶")
+async def clear(ctx: discord.ApplicationContext):
+    interaction = ctx.interaction
+    user = interaction.user
+    if user is None:
+        raise ValueError("Discord interaction has no user")
     correlation_id = _interaction_correlation_id(interaction)
 
     try:
-        await agent_service.clear(interaction.user.name)
+        await agent_service.clear(user.name)
 
         await interaction.response.send_message(
             "🫥 已清除記憶，請開始新的對話。\nCleared. Please start a new conversation."
@@ -271,7 +278,7 @@ async def clear(interaction: discord.Interaction):
             platform="Discord",
             status="error",
             correlation_id=correlation_id,
-            user_id=str(interaction.user.id),
+            user_id=str(user.id),
             operation="clear_session",
             error=e,
         )

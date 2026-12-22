@@ -284,7 +284,9 @@ def test_observability_collection_chain(monkeypatch, capsys):
                                 response=SimpleNamespace(defer=AsyncMock(), is_done=lambda: True),
                                 followup=SimpleNamespace(send=discord_send),
                             )
-                            asyncio.run(discord_bot.ask.callback(interaction, question))
+                            asyncio.run(discord_bot.ask.callback(
+                                SimpleNamespace(interaction=interaction), question
+                            ))
                         entry = queue.get(timeout=5)
                         expected_status = {
                             "generation-failure": "error",

@@ -28,14 +28,13 @@ Configure the services you need in [`.env.example`](.env.example):
   Deploy both components together: caller identity is no longer a tool argument.
 - Configure Discord, Facebook, LINE, and ngrok only as needed.
 
-The locked `discord` distribution (2.3.2) provides `discord.py` (2.7.1), whose
-`discord/player.py` imports `audioop`. That import emits a deprecation warning on
-Python 3.11. Upstream `discord.py` declares `audioop-lts` for Python 3.13 and
-newer, providing an import compatibility path after `audioop` was removed from
-the standard library; it does not silence the Python 3.11 warning (see the
-[upstream issue](https://github.com/Rapptz/discord.py/issues/9477)). Keep the
-Python version ceiling unchanged until the target runtime is validated, and
-check Discord startup and tests when upgrading it.
+The Discord gateway uses `py-cord` instead of the `discord` distribution, which
+previously installed `discord.py` 2.7.1 and emitted an `audioop` deprecation
+warning on Python 3.11. Upstream `discord.py` uses `audioop-lts` on Python 3.13+
+but still imports the deprecated standard library module on Python 3.11
+([upstream issue](https://github.com/Rapptz/discord.py/issues/9477)).
+Pycord removed its `audioop` dependency. Keep the Python version ceiling
+unchanged until the target runtime is validated, including Discord behavior.
 
 Do not commit `.env`, credentials, or real user data.
 
