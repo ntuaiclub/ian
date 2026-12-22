@@ -28,6 +28,15 @@ Configure the services you need in [`.env.example`](.env.example):
   Deploy both components together: caller identity is no longer a tool argument.
 - Configure Discord, Facebook, LINE, and ngrok only as needed.
 
+The locked `discord` distribution (2.3.2) provides `discord.py` (2.7.1), whose
+`discord/player.py` imports `audioop`. That import emits a deprecation warning on
+Python 3.11. Upstream `discord.py` declares `audioop-lts` for Python 3.13 and
+newer, providing an import compatibility path after `audioop` was removed from
+the standard library; it does not silence the Python 3.11 warning (see the
+[upstream issue](https://github.com/Rapptz/discord.py/issues/9477)). Keep the
+Python version ceiling unchanged until the target runtime is validated, and
+check Discord startup and tests when upgrading it.
+
 Do not commit `.env`, credentials, or real user data.
 
 ## Local chat

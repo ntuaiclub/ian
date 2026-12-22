@@ -27,6 +27,13 @@ cp .env.example .env
   呼叫者身分已移出工具參數，Agent 與 MCP 必須一起部署更新。
 - Discord、Facebook、LINE 與 ngrok 依要啟動的平台設定即可。
 
+鎖定的 `discord` 套件（2.3.2）提供 `discord.py`（2.7.1），其
+`discord/player.py` 會匯入 `audioop`，因此在 Python 3.11 產生棄用警告。
+上游 `discord.py` 對 Python 3.13 以上宣告 `audioop-lts` 相依，
+以便在標準函式庫移除 `audioop` 後仍可匯入；但不會消除 Python 3.11 的警告。
+詳見[上游議題](https://github.com/Rapptz/discord.py/issues/9477)。
+驗證目標執行環境前，不要提高 Python 版本上限；升版時須檢查 Discord 啟動與測試。
+
 不要提交 `.env`、憑證或真實使用者資料。
 
 ## 本地聊天
