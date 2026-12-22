@@ -33,6 +33,24 @@ from ian.domain.members import Platform
 from ian.gateways import discord_bot
 
 
+def test_ready_syncs_commands_before_starting_agent(monkeypatch):
+    calls = []
+
+    async def sync():
+        calls.append("sync")
+
+    async def startup():
+        calls.append("startup")
+
+    monkeypatch.setattr(discord_bot.bot, "sync_commands", sync)
+    monkeypatch.setattr(discord_bot.agent_service, "startup", startup)
+
+    asyncio.run(discord_bot.on_ready())
+
+    assert calls == ["sync", "startup"]
+    assert discord_bot.bot.auto_sync_commands is False
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="Requires POSIX SIGINT handling")
 def test_discord_exits_after_one_sigint_with_idle_dispatcher():
     result = subprocess.run(
@@ -128,6 +146,40 @@ def _interaction(sent_messages):
     )
 
 
+def _context(interaction):
+    return SimpleNamespace(interaction=interaction)
+
+
+def test_faq_and_clear_use_application_context(monkeypatch):
+    interaction = _interaction([])
+    interaction.response.send_message = AsyncMock()
+    interaction.type = discord_bot.discord.InteractionType.application_command
+    interaction._state = discord_bot.bot._connection
+    clear = AsyncMock()
+    monkeypatch.setattr(discord_bot.agent_service, "clear", clear)
+    monkeypatch.setattr(discord_bot.bot, "dispatch", Mock())
+
+    async def invoke():
+        for name in ("faq", "clear"):
+            interaction.data = {"id": "123", "name": name}
+            await discord_bot.bot.process_application_commands(interaction)
+
+    asyncio.run(invoke())
+
+    assert interaction.response.send_message.await_count == 2
+    assert interaction.response.send_message.await_args_list[0].args == (
+        "點選下方按鈕查看常見問題：",
+    )
+    assert isinstance(
+        interaction.response.send_message.await_args_list[0].kwargs["view"],
+        discord_bot.FAQView,
+    )
+    assert interaction.response.send_message.await_args_list[1].args == (
+        "🫥 已清除記憶，請開始新的對話。\nCleared. Please start a new conversation.",
+    )
+    clear.assert_awaited_once_with(interaction.user.name)
+
+
 @pytest.mark.parametrize("history_outcome", [True, False])
 def test_ask_records_successful_reply_without_changing_delivery(
     monkeypatch, capsys, history_outcome
@@ -167,12 +219,16 @@ def test_ask_records_successful_reply_without_changing_delivery(
         lambda platform, outcome: metric_records.append((platform, outcome)),
     )
 
-    asyncio.run(
-        discord_bot.ask.callback(
-            _interaction(sent_messages),
-            "private question",
-        )
-    )
+    interaction = _interaction(sent_messages)
+    interaction.type = discord_bot.discord.InteractionType.application_command
+    interaction.data = {
+        "id": "123",
+        "name": "ask",
+        "options": [{"name": "prompt", "type": 3, "value": "private question"}],
+    }
+    interaction._state = discord_bot.bot._connection
+    monkeypatch.setattr(discord_bot.bot, "dispatch", Mock())
+    asyncio.run(discord_bot.bot.process_application_commands(interaction))
 
     assert sent_messages == ["private answer"]
     assert metric_records == [("discord", "success")]
@@ -235,7 +291,7 @@ def test_ask_does_not_record_no_response(monkeypatch, capsys):
 
     asyncio.run(
         discord_bot.ask.callback(
-            _interaction(sent_messages),
+            _context(_interaction(sent_messages)),
             "private question",
         )
     )
@@ -274,7 +330,7 @@ def test_ask_falls_back_to_non_member_when_member_lookup_fails(monkeypatch, caps
 
     asyncio.run(
         discord_bot.ask.callback(
-            _interaction(sent_messages),
+            _context(_interaction(sent_messages)),
             "private question",
         )
     )
@@ -306,7 +362,7 @@ def test_ask_counts_policy_replies_separately_from_answers(monkeypatch, reason, 
     monkeypatch.setattr(discord_bot, "chat_history_service", Mock())
     sent = []
 
-    asyncio.run(discord_bot.ask.callback(_interaction(sent), "question"))
+    asyncio.run(discord_bot.ask.callback(_context(_interaction(sent)), "question"))
 
     assert sent == ["policy reply"]
     metrics.record_gateway_message.assert_called_once_with("discord", outcome)
@@ -326,7 +382,7 @@ def test_ask_cancellation_finishes_the_request_once(monkeypatch):
     )
 
     with pytest.raises(asyncio.CancelledError):
-        asyncio.run(discord_bot.ask.callback(_interaction([]), "question"))
+        asyncio.run(discord_bot.ask.callback(_context(_interaction([])), "question"))
 
     metrics.start_gateway_request.assert_called_once_with("discord")
     metrics.record_gateway_message.assert_called_once_with("discord", "error")
@@ -334,7 +390,16 @@ def test_ask_cancellation_finishes_the_request_once(monkeypatch):
     metrics.record_gateway_issue.assert_called_once_with("discord", "agent", "error")
 
 
-def test_faq_uses_shared_entry_without_recording_history(monkeypatch):
+@pytest.mark.parametrize(
+    ("custom_id", "prompt"),
+    [
+        ("faq_time", "請問 NTUAI 的社課時間是什麼時候？"),
+        ("faq_fee", "加入 NTUAI 社團需要多少社費？"),
+        ("faq_ai", "參加 NTUAI 的課程需要有 AI 基礎嗎？"),
+        ("faq_project", "想加入 NTUAI 的專案組需要什麼條件？"),
+    ],
+)
+def test_faq_uses_shared_entry_without_recording_history(monkeypatch, custom_id, prompt):
     interaction = _interaction([])
     interaction.response.defer = AsyncMock()
     interaction.followup.send = AsyncMock()
@@ -346,8 +411,15 @@ def test_faq_uses_shared_entry_without_recording_history(monkeypatch):
     monkeypatch.setattr(discord_bot.agent_service, "handle", handle)
     history = Mock()
     monkeypatch.setattr(discord_bot, "chat_history_service", history)
-    asyncio.run(discord_bot._answer_question(interaction, "question", source="faq"))
 
+    async def click():
+        view = discord_bot.FAQView()
+        button = next(item for item in view.children if item.custom_id == custom_id)
+        await button.callback(interaction)
+
+    asyncio.run(click())
+
+    assert handle.await_args.args[0].question == prompt
     interaction.response.defer.assert_awaited_once_with(ephemeral=True)
     interaction.followup.send.assert_awaited_once_with("answer")
     history.record.assert_not_called()
@@ -380,7 +452,7 @@ def test_ask_sends_long_answers_in_order(monkeypatch, answer_length):
         SimpleNamespace(record=record_history),
     )
 
-    asyncio.run(discord_bot.ask.callback(_interaction(sent_messages), "question"))
+    asyncio.run(discord_bot.ask.callback(_context(_interaction(sent_messages)), "question"))
 
     assert sent_messages
     assert all(len(chunk) <= 2000 for chunk in sent_messages)
@@ -430,7 +502,7 @@ def test_ask_does_not_record_history_when_a_later_chunk_fails(monkeypatch):
         SimpleNamespace(record=record_history),
     )
 
-    asyncio.run(discord_bot.ask.callback(interaction, "question"))
+    asyncio.run(discord_bot.ask.callback(_context(interaction), "question"))
 
     assert attempted_lengths == [2000, 2000, 2000, 9]
     assert history_calls == []

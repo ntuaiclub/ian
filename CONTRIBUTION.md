@@ -8,7 +8,7 @@
 
 ## 環境設定
 
-使用 Python 3.11 與 `uv`：
+使用 Python 3.13 與 `uv`：
 
 ```bash
 make setup
