@@ -52,9 +52,9 @@ from ian.infrastructure.health import (
     PayloadMcpReadinessProbe,
     PlatformReadinessProbe,
     RagReadinessProbe,
-    build_platform_configuration,
 )
 from ian.infrastructure.metrics import build_application_metrics
+from ian.infrastructure.platform_configuration import build_platform_configuration
 
 
 @dataclass(frozen=True)

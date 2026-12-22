@@ -25,8 +25,9 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from ian.gateways import facebook_webhook
+from ian.gateways import background, facebook_api, facebook_webhook
 from ian.application.agent import AgentResult
+from ian.utils.redaction import hash_identifier
 
 
 def test_cleanup_processed_messages_removes_only_expired_entries(monkeypatch):
@@ -103,7 +104,7 @@ def test_handle_facebook_messages_routes_new_message_to_background_task(
     monkeypatch.setattr(facebook_webhook, "cleanup_processed_messages", lambda: None)
     monkeypatch.setattr(facebook_webhook.time, "time", lambda: 123.0)
     monkeypatch.setattr(facebook_webhook, "process_message_task", fake_process)
-    monkeypatch.setattr(facebook_webhook.threading, "Thread", ImmediateThread)
+    monkeypatch.setattr(background.threading, "Thread", ImmediateThread)
 
     facebook_webhook.handle_facebook_messages(
         {
@@ -291,19 +292,19 @@ def test_delivery_emits_correlated_redacted_result(
     monkeypatch, capsys, result, expected_event, expected_status, expected_level, reaction
 ):
     token = "private-access-token"
-    monkeypatch.setattr(facebook_webhook, "PAGE_ACCESS_TOKEN", token)
+    monkeypatch.setattr(facebook_api, "PAGE_ACCESS_TOKEN", token)
     post = Mock(
         return_value=SimpleNamespace(status_code=result, text="private response body"),
         side_effect=(
-            facebook_webhook.requests.exceptions.Timeout(f"private detail {token}")
+            facebook_api.requests.exceptions.Timeout(f"private detail {token}")
             if result == "timeout" else None
         ),
     )
-    monkeypatch.setattr(facebook_webhook.requests, "post", post)
+    monkeypatch.setattr(facebook_api.requests, "post", post)
 
     payload = {"recipient": {"id": "sender-1"}}
     if reaction:
-        delivered = facebook_webhook.send_reaction(
+        delivered = facebook_api.send_reaction(
             "sender-1", "mid-1", "🙏", correlation_id="sha256:correlation"
         )
         payload.update(
@@ -311,7 +312,7 @@ def test_delivery_emits_correlated_redacted_result(
             payload={"message_id": "mid-1", "reaction": "🙏"},
         )
     else:
-        delivered = facebook_webhook.send_message(
+        delivered = facebook_api.send_message(
             "sender-1", "private reply", correlation_id="sha256:correlation"
         )
         payload["message"] = {"text": "private reply"}
@@ -329,9 +330,9 @@ def test_delivery_emits_correlated_redacted_result(
     assert entry["status"] == expected_status
     assert entry["level"] == expected_level
     assert entry["correlation_id"] == "sha256:correlation"
-    assert entry["recipient_id"] == facebook_webhook.hash_identifier("sender-1")
+    assert entry["recipient_id"] == hash_identifier("sender-1")
     assert entry.get("message_id") == (
-        facebook_webhook.hash_identifier("mid-1") if reaction else None
+        hash_identifier("mid-1") if reaction else None
     )
     operation = "send_reaction" if reaction else "send_message"
     assert entry.get("operation") == (operation if result != 200 else None)
@@ -355,10 +356,10 @@ def test_failed_delivery_never_counts_success_or_records_history(
 ):
     def post(*_args, **_kwargs):
         if failure == "connection":
-            raise facebook_webhook.requests.exceptions.ConnectionError("private detail")
+            raise facebook_api.requests.exceptions.ConnectionError("private detail")
         return SimpleNamespace(status_code=failure)
 
-    monkeypatch.setattr(facebook_webhook.requests, "post", post)
+    monkeypatch.setattr(facebook_api.requests, "post", post)
     monkeypatch.setattr(facebook_webhook, "send_typing_indicator", AsyncMock())
     monkeypatch.setattr(facebook_webhook, "get_fb_user_profile", lambda _id: "User")
     monkeypatch.setattr(
@@ -378,7 +379,7 @@ def test_failed_delivery_never_counts_success_or_records_history(
 
     metrics.record_gateway_message.assert_called_once_with("facebook", "error")
     history.record.assert_not_called()
-    assert agent.call_args.args[0].correlation_id == facebook_webhook.hash_identifier("mid")
+    assert agent.call_args.args[0].correlation_id == hash_identifier("mid")
 
 
 @pytest.mark.parametrize(
@@ -387,7 +388,7 @@ def test_failed_delivery_never_counts_success_or_records_history(
 )
 def test_policy_replies_are_not_counted_as_answers(monkeypatch, reason, outcome):
     monkeypatch.setattr(
-        facebook_webhook.requests, "post",
+        facebook_api.requests, "post",
         lambda *_args, **_kwargs: SimpleNamespace(status_code=200),
     )
     monkeypatch.setattr(facebook_webhook, "send_typing_indicator", AsyncMock())

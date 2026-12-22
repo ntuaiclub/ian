@@ -20,7 +20,7 @@
 
 import json
 from collections import defaultdict
-from typing import Any
+from typing import Any, TypeVar
 
 from pydantic import ValidationError
 
@@ -34,6 +34,8 @@ from ian.infrastructure.payload_mcp.client import (
 )
 from ian.utils.logging import log_event
 
+
+_Document = TypeVar("_Document", User, Membership)
 
 USER_SELECT = {
     "id": True,
@@ -93,8 +95,6 @@ class PayloadMcpMemberRepository:
         try:
             text = await self.caller.call_tool(tool_name, arguments)
             return parse_payload_documents(text)
-        except MemberRepositoryError:
-            raise
         except PayloadMcpTransportError as error:
             raise MemberTransportError(str(error)) from error
         except PayloadMcpSchemaError as error:
@@ -112,39 +112,23 @@ class PayloadMcpMemberRepository:
             raise MemberRepositoryError(str(error)) from error
 
     @staticmethod
-    def _parse_users(documents: list[dict[str, Any]]) -> list[User]:
+    def _parse_documents(
+        model: type[_Document],
+        documents: list[dict[str, Any]],
+        *,
+        operation: str,
+    ) -> list[_Document]:
+        name = model.__name__.lower()
         try:
-            return [User.model_validate(document) for document in documents]
+            return [model.model_validate(document) for document in documents]
         except ValidationError as error:
             log_event(
                 "operation_failed",
                 "member_repository",
                 level="error",
                 status="error",
-                operation="findUsers",
-                reason="invalid_user_schema",
-                validation_errors=[
-                    {"field": issue["loc"], "type": issue["type"]}
-                    for issue in error.errors(
-                        include_input=False, include_context=False, include_url=False
-                    )
-                ],
-                error=error,
-            )
-            raise MemberSchemaError("MCP user response violates the schema") from error
-
-    @staticmethod
-    def _parse_memberships(documents: list[dict[str, Any]]) -> list[Membership]:
-        try:
-            return [Membership.model_validate(document) for document in documents]
-        except ValidationError as error:
-            log_event(
-                "operation_failed",
-                "member_repository",
-                level="error",
-                status="error",
-                operation="findMemberships",
-                reason="invalid_membership_schema",
+                operation=operation,
+                reason=f"invalid_{name}_schema",
                 validation_errors=[
                     {"field": issue["loc"], "type": issue["type"]}
                     for issue in error.errors(
@@ -154,14 +138,13 @@ class PayloadMcpMemberRepository:
                 error=error,
             )
             raise MemberSchemaError(
-                "MCP membership response violates the schema"
+                f"MCP {name} response violates the schema"
             ) from error
 
     async def _find_users(
         self,
         *,
         where: dict[str, Any] | None = None,
-        user_id: int | None = None,
         limit: int = 2,
         page: int = 1,
     ) -> list[User]:
@@ -171,14 +154,11 @@ class PayloadMcpMemberRepository:
             "page": page,
             "select": json.dumps(USER_SELECT, separators=(",", ":")),
         }
-        if user_id is not None:
-            # Direct ID lookup returns unfenced JSON, unlike collection queries.
-            where = {"id": {"equals": user_id}}
         if where is not None:
             arguments["where"] = json.dumps(where, separators=(",", ":"))
 
         documents = await self._call_documents("findUsers", arguments)
-        return self._parse_users(documents)
+        return self._parse_documents(User, documents, operation="findUsers")
 
     async def list_memberships(self, user_id: int | None = None) -> list[Membership]:
         page = 1
@@ -199,7 +179,9 @@ class PayloadMcpMemberRepository:
                 )
 
             documents = await self._call_documents("findMemberships", arguments)
-            memberships = self._parse_memberships(documents)
+            memberships = self._parse_documents(
+                Membership, documents, operation="findMemberships",
+            )
             result.extend(memberships)
 
             if len(memberships) < limit:
@@ -221,7 +203,8 @@ class PayloadMcpMemberRepository:
         return users[0] if users else None
 
     async def find_user_by_id(self, user_id: int) -> User | None:
-        users = await self._find_users(user_id=user_id, limit=1)
+        # Direct ID lookup returns unfenced JSON, unlike collection queries.
+        users = await self._find_users(where={"id": {"equals": user_id}}, limit=1)
         return await self._with_memberships(self._unique_user(users, "id"))
 
     async def find_user_by_email(self, email: str) -> User | None:

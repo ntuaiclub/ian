@@ -25,10 +25,10 @@ import pytest
 
 from ian.infrastructure.health import (
     PayloadMcpReadinessProbe,
-    PlatformConfiguration,
     PlatformReadinessProbe,
     RagReadinessProbe,
 )
+from ian.infrastructure.platform_configuration import PlatformConfiguration
 from ian.infrastructure.payload_mcp.client import (
     PayloadMcpConfigurationError,
     PayloadMcpTransportError,

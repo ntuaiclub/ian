@@ -111,9 +111,9 @@ async def test_chat_switches_real_identities_without_sharing_memory_or_resetting
          "/identity member", "fourth", "/exit"],
     )
 
-    await local_chat.chat_loop(
+    await local_chat.LocalChat(
         AgentService(adapter), members, local_chat.ChatIdentity.member, 1
-    )
+    ).run()
 
     first, second, third, fourth = adapter.requests
     assert first.account_id == "ian-test-member"
@@ -143,9 +143,9 @@ async def test_invalid_switch_keeps_visitor_and_no_response_semantics(monkeypatc
     adapter.response = "[NO_RESPONSE:🙏]"
     _input(monkeypatch, ["/identity unknown", "/identity staff", "hello", "/exit"])
 
-    await local_chat.chat_loop(
+    await local_chat.LocalChat(
         AgentService(adapter), members, local_chat.ChatIdentity.visitor, 1
-    )
+    ).run()
 
     assert adapter.requests[0].account_id == "ian-test-visitor"
     assert adapter.requests[0].member is None
@@ -191,9 +191,9 @@ async def test_chat_refreshes_member_data_before_each_message(monkeypatch):
         return command
 
     monkeypatch.setattr("builtins.input", read)
-    await local_chat.chat_loop(
+    await local_chat.LocalChat(
         AgentService(adapter), members, local_chat.ChatIdentity.member, 1
-    )
+    ).run()
 
     assert adapter.requests[0].member.personal_prompt == "Use short answers"
     assert adapter.requests[1].member.personal_prompt == "Updated note"
@@ -210,13 +210,13 @@ async def test_chat_clears_session_on_terminal_exit(monkeypatch, end_signal):
     monkeypatch.setattr("builtins.input", read)
     if end_signal is KeyboardInterrupt:
         with pytest.raises(KeyboardInterrupt):
-            await local_chat.chat_loop(
+            await local_chat.LocalChat(
                 AgentService(adapter), _members({}), local_chat.ChatIdentity.visitor, 1
-            )
+            ).run()
     else:
-        await local_chat.chat_loop(
+        await local_chat.LocalChat(
             AgentService(adapter), _members({}), local_chat.ChatIdentity.visitor, 1
-        )
+        ).run()
     assert len(adapter.cleared) == 1
 
 

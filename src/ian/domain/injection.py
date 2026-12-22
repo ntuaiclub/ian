@@ -102,8 +102,5 @@ def detect_prompt_injection(text: str) -> bool:
     if weak_hits >= 3:
         return True
 
-    if len(cleaned) > 800 and re.search(r"```|<[a-zA-Z_]|##\s", cleaned):
-        if weak_hits >= 1:
-            return True
-
-    return False
+    has_long_markup = len(cleaned) > 800 and re.search(r"```|<[a-zA-Z_]|##\s", cleaned)
+    return bool(has_long_markup) and weak_hits >= 1

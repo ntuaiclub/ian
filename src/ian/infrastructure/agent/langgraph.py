@@ -71,7 +71,7 @@ class LangGraphAgentAdapter:
         )
 
         try:
-            runtime.start_dispatcher(request.user_name, {"timestamp": request.timestamp})
+            runtime.start_dispatcher()
             self._runtime_started = True
             response = await runtime.chat_with_agent(
                 request.session_id,

@@ -74,11 +74,11 @@ def test_discord_exits_after_one_sigint_with_idle_dispatcher():
                     waiting.set()
                     return runtime.request_queue.get()
 
-                async def workflow():
+                async def workflow(_queue):
                     await asyncio.to_thread(wait_for_request)
 
                 async def start(token, *, reconnect=True):
-                    runtime.start_dispatcher("Test", {})
+                    runtime.start_dispatcher()
                     assert await asyncio.to_thread(waiting.wait, 5)
                     os.kill(os.getpid(), signal.SIGINT)
                     await asyncio.Event().wait()
@@ -127,7 +127,7 @@ def test_run_discord_bot_closes_agent_on_exit(monkeypatch, error):
 
 
 def _interaction(sent_messages):
-    async def defer():
+    async def defer(*, ephemeral):
         return None
 
     async def send(message):

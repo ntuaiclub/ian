@@ -25,6 +25,7 @@ from datetime import datetime, timezone
 import pytest
 
 from ian.domain.members import Platform
+from ian.infrastructure.payload_mcp.client import PayloadMcpTransportError
 from ian.infrastructure.payload_mcp.member_repository import (
     DuplicateMemberError,
     MemberRepositoryError,
@@ -171,7 +172,7 @@ async def test_update_user_resolves_ambiguous_transport_failure_by_read_back(per
         async def call_tool(self, name: str, arguments: dict) -> str:
             self.calls.append((name, arguments))
             if name == "updateUsers":
-                raise MemberTransportError("connection lost during write")
+                raise PayloadMcpTransportError("connection lost during write")
             return self.responses.popleft()
 
     caller = AmbiguousCaller(mcp_text(current_doc), mcp_text(membership_doc()))

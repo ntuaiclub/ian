@@ -23,12 +23,13 @@ import time
 import discord
 from discord.ext import commands
 
-from ian.application.metrics import GatewayRequest
+from ian.application.gateway_request import GatewayRequest
 from ian.bootstrap import get_application
 from ian.config import DISCORD_BOT_TOKEN
-from ian.domain.members import Platform
+from ian.domain.members import Platform, User
 from ian.domain.messages import split_message_chunks
-from ian.utils.logging import elapsed_ms, hash_identifier, log_event
+from ian.utils.logging import elapsed_ms, log_event
+from ian.utils.redaction import hash_identifier
 
 application = get_application()
 
@@ -38,44 +39,50 @@ member_service = application.members
 metrics_service = application.metrics
 
 
-def _interaction_correlation_id(interaction: discord.Interaction) -> str:
+def _require_user(interaction: discord.Interaction) -> discord.User | discord.Member:
     if interaction.user is None:
         raise ValueError("Discord interaction has no user")
-    return hash_identifier(getattr(interaction, "id", None) or interaction.user.id)
+    return interaction.user
+
+
+def _interaction_correlation_id(interaction: discord.Interaction) -> str:
+    interaction_id = getattr(interaction, "id", None)
+    return hash_identifier(interaction_id or _require_user(interaction).id)
+
+
+async def _find_member(
+    user_id: str, correlation_id: str, observation: GatewayRequest,
+) -> User | None:
+    """Look up the member, treating the user as a visitor when that fails."""
+    try:
+        return await member_service.find_user_by_platform("Discord", user_id)
+    except Exception as error:
+        observation.degraded("identity")
+        log_event(
+            "member_lookup_failed",
+            "discord_bot",
+            level="warning",
+            platform="Discord",
+            status="degraded",
+            correlation_id=correlation_id,
+            user_id=user_id,
+            error=error,
+        )
+        return None
 
 
 async def _answer_question(interaction: discord.Interaction, prompt: str, *, source: str):
-    user = interaction.user
-    if user is None:
-        raise ValueError("Discord interaction has no user")
+    user = _require_user(interaction)
     observation = GatewayRequest(metrics_service, "discord")
     started_at = observation.started_at
     correlation_id = _interaction_correlation_id(interaction)
 
     try:
         observation.stage = "delivery"
-        if source == "faq":
-            await interaction.response.defer(ephemeral=True)
-        else:
-            await interaction.response.defer()
+        await interaction.response.defer(ephemeral=source == "faq")
 
         observation.stage = "identity"
-        try:
-            member = await member_service.find_user_by_platform("Discord", str(user.id))
-        except Exception as error:
-            member = None
-            observation.degraded("identity")
-            log_event(
-                "member_lookup_failed",
-                "discord_bot",
-                level="warning",
-                platform="Discord",
-                status="degraded",
-                correlation_id=correlation_id,
-                user_id=str(user.id),
-                error=error,
-            )
-
+        member = await _find_member(str(user.id), correlation_id, observation)
         log_event(
             "request_received",
             "discord_bot",
@@ -257,9 +264,7 @@ async def faq(ctx: discord.ApplicationContext):
 @bot.slash_command(name="clear", description="清除記憶")
 async def clear(ctx: discord.ApplicationContext):
     interaction = ctx.interaction
-    user = interaction.user
-    if user is None:
-        raise ValueError("Discord interaction has no user")
+    user = _require_user(interaction)
     correlation_id = _interaction_correlation_id(interaction)
 
     try:

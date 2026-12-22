@@ -20,12 +20,17 @@
 
 import json
 import re
+from collections.abc import Awaitable, Callable
 from datetime import timedelta
-from typing import Any, Protocol
+from typing import Any, Protocol, TypeVar
 
 import httpx
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
+from mcp.types import TextContent
+
+
+_Result = TypeVar("_Result")
 
 
 class PayloadMcpError(RuntimeError):
@@ -72,49 +77,46 @@ class StreamableHttpMcpToolCaller:
                 "NTUAI_MCP_TIMEOUT_SECONDS must be positive"
             )
 
-    async def call_tool(self, name: str, arguments: dict[str, Any]) -> str:
+    async def _run_session(
+        self,
+        operation: Callable[[ClientSession], Awaitable[_Result]],
+        description: str,
+    ) -> _Result:
+        """Run one operation in a fresh session, wrapping transport failures."""
         self._require_config()
 
-        timeout = httpx.Timeout(float(self.timeout_seconds))
-        headers = {"Authorization": f"Bearer {self.api_key}"}
-
         try:
-            async with httpx.AsyncClient(
-                headers=headers,
-                timeout=timeout,
-                follow_redirects=True,
-            ) as http_client:
-                async with streamable_http_client(
-                    self.url,
-                    http_client=http_client,
-                ) as (read_stream, write_stream, _):
-                    async with ClientSession(
-                        read_stream,
-                        write_stream,
-                        read_timeout_seconds=timedelta(seconds=self.timeout_seconds),
-                    ) as session:
-                        await session.initialize()
-                        result = await session.call_tool(
-                            name,
-                            arguments,
-                            read_timeout_seconds=timedelta(
-                                seconds=self.timeout_seconds
-                            ),
-                        )
-        except PayloadMcpError:
-            raise
+            async with (
+                httpx.AsyncClient(
+                    headers={"Authorization": f"Bearer {self.api_key}"},
+                    timeout=httpx.Timeout(float(self.timeout_seconds)),
+                    follow_redirects=True,
+                ) as http_client,
+                streamable_http_client(
+                    self.url, http_client=http_client,
+                ) as (read_stream, write_stream, _),
+                ClientSession(
+                    read_stream,
+                    write_stream,
+                    read_timeout_seconds=timedelta(seconds=self.timeout_seconds),
+                ) as session,
+            ):
+                await session.initialize()
+                return await operation(session)
         except Exception as error:
             raise PayloadMcpTransportError(
-                f"MCP tool {name} failed ({type(error).__name__})"
+                f"{description} failed ({type(error).__name__})"
             ) from error
 
+    async def call_tool(self, name: str, arguments: dict[str, Any]) -> str:
+        result = await self._run_session(
+            lambda session: session.call_tool(name, arguments), f"MCP tool {name}",
+        )
         if result.isError:
             raise PayloadMcpToolError(f"MCP tool {name} returned an error")
 
         text_parts = [
-            item.text
-            for item in result.content
-            if getattr(item, "type", None) == "text" and hasattr(item, "text")
+            item.text for item in result.content if isinstance(item, TextContent)
         ]
         if not text_parts:
             raise PayloadMcpSchemaError(f"MCP tool {name} returned no text content")
@@ -122,35 +124,9 @@ class StreamableHttpMcpToolCaller:
 
     async def list_tools(self) -> set[str]:
         """Discover available capabilities without reading application data."""
-        self._require_config()
-
-        timeout = httpx.Timeout(float(self.timeout_seconds))
-        headers = {"Authorization": f"Bearer {self.api_key}"}
-
-        try:
-            async with httpx.AsyncClient(
-                headers=headers,
-                timeout=timeout,
-                follow_redirects=True,
-            ) as http_client:
-                async with streamable_http_client(
-                    self.url,
-                    http_client=http_client,
-                ) as (read_stream, write_stream, _):
-                    async with ClientSession(
-                        read_stream,
-                        write_stream,
-                        read_timeout_seconds=timedelta(seconds=self.timeout_seconds),
-                    ) as session:
-                        await session.initialize()
-                        result = await session.list_tools()
-        except PayloadMcpError:
-            raise
-        except Exception as error:
-            raise PayloadMcpTransportError(
-                f"MCP capability discovery failed ({type(error).__name__})"
-            ) from error
-
+        result = await self._run_session(
+            lambda session: session.list_tools(), "MCP capability discovery",
+        )
         return {tool.name for tool in result.tools}
 
 

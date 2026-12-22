@@ -20,7 +20,8 @@
 
 import pytest
 
-from ian.application.metrics import ApplicationMetrics, GatewayRequest
+from ian.application.gateway_request import GatewayRequest
+from ian.application.metrics import ApplicationMetrics
 
 
 class RecordingSink:
@@ -105,10 +106,10 @@ def test_tool_metrics_reject_unbounded_source_platforms():
 
 def test_gateway_lifecycle_counts_once_and_balances_in_flight(monkeypatch):
     sink = RecordingSink()
-    monkeypatch.setattr("ian.application.metrics.time.monotonic", lambda: 10)
+    monkeypatch.setattr("ian.application.gateway_request.time.monotonic", lambda: 10)
     request = GatewayRequest(ApplicationMetrics(sink), "line")
     request.stage = "delivery"
-    monkeypatch.setattr("ian.application.metrics.time.monotonic", lambda: 10.25)
+    monkeypatch.setattr("ian.application.gateway_request.time.monotonic", lambda: 10.25)
     request.degraded("identity")
     request.finish("error")
     request.finish("error")

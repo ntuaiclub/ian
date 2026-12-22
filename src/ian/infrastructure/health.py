@@ -19,9 +19,7 @@
 #
 
 import asyncio
-from dataclasses import dataclass
 import time
-from typing import Protocol
 
 from ian.application.health import ReadinessCheck
 from ian.application.metrics import ApplicationMetrics, NO_OP_METRICS
@@ -31,14 +29,11 @@ from ian.infrastructure.payload_mcp.client import (
     PayloadMcpConfigurationError,
     PayloadMcpError,
 )
+from ian.infrastructure.platform_configuration import PlatformConfiguration
 
 
 MEMBER_DATA_TOOLS = frozenset({"findUsers", "findMemberships", "updateUsers"})
 COURSE_DATA_TOOLS = frozenset({"findEvents"})
-
-
-class ToolCapabilityCaller(Protocol):
-    async def list_tools(self) -> set[str]: ...
 
 
 class PayloadMcpReadinessProbe:
@@ -127,83 +122,6 @@ class RagReadinessProbe:
                 reason=None if initialized else "not_initialized",
             ),
         )
-
-
-@dataclass(frozen=True)
-class PlatformConfiguration:
-    facebook_configured: bool
-    line_configured: bool
-    discord_configured: bool
-    discord_log_channel_configured: bool
-    staff_notification_channel_configured: bool
-    allowed_discord_channel_count: int
-    allowed_line_group_count: int
-
-    @classmethod
-    def from_values(
-        cls,
-        *,
-        page_access_token: str,
-        facebook_verify_token: str,
-        line_channel_access_token: str,
-        line_channel_secret: str,
-        discord_bot_token: str,
-        discord_log_channel_id: str,
-        staff_notification_channel_id: str,
-        allowed_discord_channels: list[str],
-        allowed_line_groups: list[str],
-    ) -> "PlatformConfiguration":
-        return cls(
-            facebook_configured=bool(page_access_token and facebook_verify_token),
-            line_configured=bool(
-                line_channel_access_token and line_channel_secret
-            ),
-            discord_configured=bool(discord_bot_token),
-            discord_log_channel_configured=bool(discord_log_channel_id),
-            staff_notification_channel_configured=bool(
-                staff_notification_channel_id
-            ),
-            allowed_discord_channel_count=len(allowed_discord_channels),
-            allowed_line_group_count=len(allowed_line_groups),
-        )
-
-    def webhook_state(self, enabled_platforms: set[str]) -> dict[str, dict[str, bool]]:
-        return {
-            "Facebook": {
-                "enabled": "Facebook" in enabled_platforms,
-                "configured": self.facebook_configured,
-            },
-            "LINE": {
-                "enabled": "LINE" in enabled_platforms,
-                "configured": self.line_configured,
-            },
-        }
-
-
-def build_platform_configuration() -> PlatformConfiguration:
-    from ian.config import (
-        ALLOWED_DISCORD_CHANNELS,
-        DISCORD_BOT_TOKEN,
-        DISCORD_LOG_CHANNEL_ID,
-        FB_VERIFY_TOKEN,
-        LINE_ALLOWED_GROUPS,
-        LINE_CHANNEL_ACCESS_TOKEN,
-        LINE_CHANNEL_SECRET,
-        PAGE_ACCESS_TOKEN,
-        STAFF_NOTIFICATION_CHANNEL_ID,
-    )
-
-    return PlatformConfiguration.from_values(
-        page_access_token=PAGE_ACCESS_TOKEN,
-        facebook_verify_token=FB_VERIFY_TOKEN,
-        line_channel_access_token=LINE_CHANNEL_ACCESS_TOKEN,
-        line_channel_secret=LINE_CHANNEL_SECRET,
-        discord_bot_token=DISCORD_BOT_TOKEN,
-        discord_log_channel_id=DISCORD_LOG_CHANNEL_ID,
-        staff_notification_channel_id=STAFF_NOTIFICATION_CHANNEL_ID,
-        allowed_discord_channels=ALLOWED_DISCORD_CHANNELS,
-        allowed_line_groups=LINE_ALLOWED_GROUPS,
-    )
 
 
 class PlatformReadinessProbe:

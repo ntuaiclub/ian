@@ -28,7 +28,8 @@ import pytest
 from linebot.v3.webhook import WebhookParser
 
 from ian.application.agent import AgentResult
-from ian.gateways import line_webhook, webhook_server
+from ian.gateways import background, line_api, line_webhook, webhook_server
+from ian.utils.redaction import hash_identifier
 
 
 def _event(text, *, group_id=None):
@@ -46,21 +47,21 @@ def test_handle_line_message_skips_non_whitelisted_group(monkeypatch, capsys):
     metric_records = []
     monkeypatch.setattr(line_webhook, "LINE_ALLOWED_GROUPS", ["allowed-group"])
     monkeypatch.setattr(
-        line_webhook.line_bot_api,
+        line_api.line_bot_api,
         "reply_message",
         lambda *_args: (_ for _ in ()).throw(
             AssertionError("LINE API should not be called")
         ),
     )
     monkeypatch.setattr(
-        line_webhook.requests,
+        line_api.requests,
         "post",
         lambda *_args, **_kwargs: (_ for _ in ()).throw(
             AssertionError("loading API should not be called")
         ),
     )
     monkeypatch.setattr(
-        line_webhook.threading,
+        background.threading,
         "Thread",
         lambda *_args, **_kwargs: (_ for _ in ()).throw(
             AssertionError("background task should not start")
@@ -89,12 +90,12 @@ def test_signed_line_callback_replies_to_empty_message(monkeypatch, text):
     )
     replies = []
     monkeypatch.setattr(
-        line_webhook.line_bot_api,
+        line_api.line_bot_api,
         "reply_message",
         lambda request, **_kwargs: replies.append(request),
     )
     monkeypatch.setattr(
-        line_webhook.requests,
+        line_api.requests,
         "post",
         lambda *_args, **_kwargs: (_ for _ in ()).throw(
             AssertionError("loading API should not be called")
@@ -140,13 +141,13 @@ def test_handle_line_message_defers_loading_api_to_background_task(monkeypatch):
             coroutine.close()
 
     monkeypatch.setattr(
-        line_webhook.requests,
+        line_api.requests,
         "post",
         lambda *_args, **_kwargs: (_ for _ in ()).throw(
             AssertionError("callback must not call loading API")
         ),
     )
-    monkeypatch.setattr(line_webhook.threading, "Thread", FakeThread)
+    monkeypatch.setattr(background.threading, "Thread", FakeThread)
 
     line_webhook.handle_line_message(_event("hello"))
 
@@ -157,7 +158,7 @@ def _stub_line_task(monkeypatch, agent_result, *, history_outcome=True):
     replies = []
     history = []
 
-    monkeypatch.setattr(line_webhook.requests, "post", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(line_api.requests, "post", lambda *_args, **_kwargs: None)
 
     async def fake_agent(_request):
         return agent_result
@@ -169,18 +170,18 @@ def _stub_line_task(monkeypatch, agent_result, *, history_outcome=True):
         assert user_id == "user-1"
         return SimpleNamespace(display_name="Alice")
 
-    monkeypatch.setattr(line_webhook.line_bot_api, "get_profile", get_profile)
+    monkeypatch.setattr(line_api.line_bot_api, "get_profile", get_profile)
     monkeypatch.setattr(
         line_webhook.member_service, "find_user_by_platform", find_member
     )
     monkeypatch.setattr(line_webhook.agent_service, "handle", fake_agent)
     monkeypatch.setattr(
-        line_webhook.line_bot_api,
+        line_api.line_bot_api,
         "reply_message",
         lambda request, **_kwargs: replies.append(request),
     )
     monkeypatch.setattr(
-        line_webhook.line_bot_api,
+        line_api.line_bot_api,
         "push_message",
         lambda request, **_kwargs: replies.append(request),
     )
@@ -202,13 +203,13 @@ def test_process_line_message_task_continues_when_loading_indicator_fails(
     )
 
     def fail_loading(*_args, **_kwargs):
-        raise line_webhook.requests.exceptions.RequestException("private loading detail")
+        raise line_api.requests.exceptions.RequestException("private loading detail")
 
-    monkeypatch.setattr(line_webhook.requests, "post", fail_loading)
+    monkeypatch.setattr(line_api.requests, "post", fail_loading)
 
     asyncio.run(
         line_webhook.process_line_message_task(
-            "reply-token", "user-1", "hello", "chat-1", "1on1",
+            "reply-token", "user-1", "hello", "chat-1",
         )
     )
 
@@ -251,7 +252,7 @@ def test_process_line_message_task_skips_no_reply_results(
 
     asyncio.run(
         line_webhook.process_line_message_task(
-            "reply-token", "user-1", "hello", "chat-1", "1on1"
+            "reply-token", "user-1", "hello", "chat-1"
         )
     )
 
@@ -277,7 +278,7 @@ def test_process_line_message_task_replies_with_chunks_despite_history_failure(
 
     asyncio.run(
         line_webhook.process_line_message_task(
-            "reply-token", "user-1", "hello", "chat-1", "1on1"
+            "reply-token", "user-1", "hello", "chat-1"
         )
     )
 
@@ -311,13 +312,13 @@ def test_line_forwards_distinct_request_ids_for_the_same_session(monkeypatch):
     monkeypatch.setattr(line_webhook.agent_service, "handle", handle)
     for token in ("token-one", "token-two"):
         asyncio.run(line_webhook.process_line_message_task(
-            token, "user-1", "question", "chat-1", "1on1"
+            token, "user-1", "question", "chat-1"
         ))
 
     assert requests[0].session_id == requests[1].session_id
     assert [request.correlation_id for request in requests] == [
-        line_webhook.hash_identifier("token-one"),
-        line_webhook.hash_identifier("token-two"),
+        hash_identifier("token-one"),
+        hash_identifier("token-two"),
     ]
 
 
@@ -335,7 +336,7 @@ def test_process_line_message_task_falls_back_to_push_message(
         lambda platform, stage, outcome: issues.append((platform, stage, outcome)),
     )
     monkeypatch.setattr(
-        line_webhook.line_bot_api,
+        line_api.line_bot_api,
         "reply_message",
         lambda *_args, **_kwargs: (_ for _ in ()).throw(
             RuntimeError("private LINE detail")
@@ -344,7 +345,7 @@ def test_process_line_message_task_falls_back_to_push_message(
 
     asyncio.run(
         line_webhook.process_line_message_task(
-            "reply-token", "user-1", "private question", "chat-1", "1on1"
+            "reply-token", "user-1", "private question", "chat-1"
         )
     )
 
@@ -391,14 +392,14 @@ def test_process_line_message_task_logs_push_fallback_failure_without_private_da
         lambda platform, outcome: outcomes.append((platform, outcome)),
     )
     monkeypatch.setattr(
-        line_webhook.line_bot_api,
+        line_api.line_bot_api,
         "reply_message",
         lambda *_args, **_kwargs: (_ for _ in ()).throw(
             RuntimeError("private reply detail")
         ),
     )
     monkeypatch.setattr(
-        line_webhook.line_bot_api,
+        line_api.line_bot_api,
         "push_message",
         lambda *_args, **_kwargs: (_ for _ in ()).throw(
             RuntimeError("private push detail")
@@ -407,7 +408,7 @@ def test_process_line_message_task_logs_push_fallback_failure_without_private_da
 
     asyncio.run(
         line_webhook.process_line_message_task(
-            "reply-token", "user-1", "private question", "chat-1", "1on1"
+            "reply-token", "user-1", "private question", "chat-1"
         )
     )
 

@@ -19,38 +19,28 @@
 #
 
 import asyncio
-import threading
 import time
+from typing import Any
 
-import requests
-from linebot.v3.messaging import (
-    ApiClient,
-    Configuration,
-    MessagingApi,
-    PushMessageRequest,
-    ReplyMessageRequest,
-    TextMessage,
-)
 from linebot.v3.webhook import WebhookHandler
 from linebot.v3.webhooks.models import MessageEvent, TextMessageContent
 
-from ian.application.metrics import GatewayRequest
+from ian.application.gateway_request import GatewayRequest
 from ian.bootstrap import get_application
-from ian.config import (
-    LINE_ALLOWED_GROUPS,
-    LINE_CHANNEL_ACCESS_TOKEN,
-    LINE_CHANNEL_SECRET,
-)
+from ian.config import LINE_ALLOWED_GROUPS, LINE_CHANNEL_SECRET
 from ian.domain.members import Platform
 from ian.domain.messages import split_message_chunks
-from ian.utils.logging import elapsed_ms, hash_identifier, log_event
+from ian.gateways.background import run_in_background
+from ian.gateways.line_api import (
+    get_line_user_profile,
+    reply,
+    reply_or_push,
+    send_loading_indicator,
+    text_message,
+)
+from ian.utils.logging import elapsed_ms, log_event
+from ian.utils.redaction import hash_identifier
 
-# Keep the legacy SDK's five-second connect/read timeouts and no retries.
-_LINE_API_TIMEOUT = (5, 5)
-_line_api_config = Configuration(access_token=LINE_CHANNEL_ACCESS_TOKEN)
-# The SDK forwards this to urllib3, where False disables retries.
-_line_api_config.retries = False  # pyright: ignore[reportAttributeAccessIssue]
-line_bot_api = MessagingApi(ApiClient(_line_api_config))
 line_handler = WebhookHandler(LINE_CHANNEL_SECRET)
 
 application = get_application()
@@ -60,144 +50,10 @@ member_service = application.members
 metrics_service = application.metrics
 
 
-def get_line_user_profile(user_id):
-    try:
-        profile = line_bot_api.get_profile(user_id, _request_timeout=_LINE_API_TIMEOUT)
-        return profile.display_name
-    except Exception as e:
-        log_event(
-            "external_send_failure",
-            "line_webhook",
-            level="error",
-            platform="LINE",
-            status="error",
-            user_id=user_id,
-            operation="get_user_profile",
-            error=e,
-        )
-        return None
-
-
-async def _send_loading_indicator(chat_id: str, correlation_id: str) -> None:
-    try:
-        await asyncio.to_thread(
-            requests.post,
-            "https://api.line.me/v2/bot/chat/loading/start",
-            headers={
-                "Content-Type": "application/json",
-                "Authorization": f"Bearer {LINE_CHANNEL_ACCESS_TOKEN}",
-            },
-            json={"chatId": chat_id, "loadingSeconds": 20},
-            timeout=3,
-        )
-    except Exception as error:
-        log_event(
-            "external_send_failure",
-            "line_webhook",
-            level="error",
-            platform="LINE",
-            status="error",
-            correlation_id=correlation_id,
-            channel_id=chat_id,
-            operation="loading_indicator",
-            error=error,
-        )
-
-
-async def _reply_or_push_message(
-    reply_token: str,
-    chat_id: str,
-    messages: list[TextMessage],
-    *,
-    user_id: str,
-    started_at: float,
-    observation: GatewayRequest,
-) -> bool:
-    correlation_id = hash_identifier(reply_token)
-    delivery_status = "success"
-
-    try:
-        await asyncio.to_thread(
-            line_bot_api.reply_message,
-            ReplyMessageRequest(
-                replyToken=reply_token, messages=messages, notificationDisabled=False,
-            ),
-            _request_timeout=_LINE_API_TIMEOUT,
-        )
-    except Exception as reply_error:
-        log_event(
-            "external_send_failure",
-            "line_webhook",
-            level="error",
-            platform="LINE",
-            status="error",
-            duration_ms=elapsed_ms(started_at),
-            correlation_id=correlation_id,
-            user_id=user_id,
-            channel_id=chat_id,
-            operation="reply_message",
-            error=reply_error,
-        )
-
-        try:
-            await asyncio.to_thread(
-                line_bot_api.push_message,
-                PushMessageRequest(
-                    to=chat_id,
-                    messages=messages,
-                    notificationDisabled=False,
-                    customAggregationUnits=None,
-                ),
-                _request_timeout=_LINE_API_TIMEOUT,
-            )
-        except Exception as push_error:
-            log_event(
-                "external_send_failure",
-                "line_webhook",
-                level="error",
-                platform="LINE",
-                status="error",
-                duration_ms=elapsed_ms(started_at),
-                correlation_id=correlation_id,
-                user_id=user_id,
-                channel_id=chat_id,
-                operation="push_message_fallback",
-                error=push_error,
-            )
-            return False
-        delivery_status = "fallback_success"
-
-    log_event(
-        "reply_sent",
-        "line_webhook",
-        platform="LINE",
-        status=delivery_status,
-        duration_ms=elapsed_ms(started_at),
-        correlation_id=correlation_id,
-        user_id=user_id,
-        channel_id=chat_id,
-        message_count=len(messages),
-    )
-    if delivery_status == "fallback_success":
-        observation.degraded("delivery")
-    return True
-
-
 @line_handler.add(MessageEvent, message=TextMessageContent)
-def handle_line_message(event):
-    # Get user's info
-    user_text = event.message.text
+def handle_line_message(event: Any) -> None:
     user_id = event.source.user_id
-
-    if hasattr(event.source, "group_id"):
-        chat_id = event.source.group_id
-        source_type = "group"
-    elif hasattr(event.source, "room_id"):
-        chat_id = event.source.room_id
-        source_type = "room"
-    else:
-        chat_id = user_id
-        source_type = "1on1"
+    chat_id, source_type = _resolve_chat(event.source)
 
     if source_type != "1on1" and chat_id not in LINE_ALLOWED_GROUPS:
         GatewayRequest(metrics_service, "line").finish("ignored")
@@ -212,28 +68,9 @@ def handle_line_message(event):
         )
         return
 
-    actual_question = user_text.strip()
-
-    if not actual_question:
-        observation = GatewayRequest(metrics_service, "line")
-        observation.stage = "delivery"
-        try:
-            line_bot_api.reply_message(
-                ReplyMessageRequest(
-                    replyToken=event.reply_token,
-                    messages=[
-                        TextMessage(
-                            text="請輸入您的問題！", quickReply=None, quoteToken=None,
-                        )
-                    ],
-                    notificationDisabled=False,
-                ),
-                _request_timeout=_LINE_API_TIMEOUT,
-            )
-            observation.finish("rejected")
-        finally:
-            observation.finish("error")
-
+    question = event.message.text.strip()
+    if not question:
+        _reply_to_blank_message(event.reply_token)
         return
 
     observation = GatewayRequest(metrics_service, "line")
@@ -246,24 +83,39 @@ def handle_line_message(event):
         user_id=user_id,
         channel_id=chat_id,
         source_type=source_type,
-        message_length=len(actual_question),
+        message_length=len(question),
     )
 
-    coro = process_line_message_task(
-        event.reply_token, user_id, actual_question, chat_id, source_type,
-        observation=observation,
+    run_in_background(
+        process_line_message_task(
+            event.reply_token, user_id, question, chat_id,
+            observation=observation,
+        ),
+        observation,
     )
+
+
+def _resolve_chat(source: Any) -> tuple[str, str]:
+    """Return the chat ID to reply in and its source type."""
+    if hasattr(source, "group_id"):
+        return source.group_id, "group"
+    if hasattr(source, "room_id"):
+        return source.room_id, "room"
+    return source.user_id, "1on1"
+
+
+def _reply_to_blank_message(reply_token: str) -> None:
+    observation = GatewayRequest(metrics_service, "line")
+    observation.stage = "delivery"
     try:
-        thread = threading.Thread(target=asyncio.run, args=(coro,))
-        thread.start()
-    except BaseException:
-        coro.close()
+        reply(reply_token, [text_message("請輸入您的問題！")])
+        observation.finish("rejected")
+    finally:
         observation.finish("error")
-        raise
 
 
 async def process_line_message_task(
-    reply_token, user_id, user_message, chat_id, source_type="group",
+    reply_token, user_id, user_message, chat_id,
     *, observation: GatewayRequest | None = None,
 ):
     """Resolve the sender, invoke the agent, deliver the reply, and record history."""
@@ -273,7 +125,7 @@ async def process_line_message_task(
 
     try:
         observation.stage = "identity"
-        await _send_loading_indicator(chat_id, correlation_id)
+        await send_loading_indicator(chat_id, correlation_id)
 
         member = await member_service.find_user_by_platform("LINE", user_id)
         user_name = (
@@ -319,17 +171,18 @@ async def process_line_message_task(
             return
 
         line_messages = [
-            TextMessage(text=chunk, quickReply=None, quoteToken=None)
+            text_message(chunk)
             for chunk in split_message_chunks(agent_result.text)
             if chunk.strip()
         ]
 
         observation.stage = "delivery"
-        delivered = await _reply_or_push_message(
+        delivered = await reply_or_push(
             reply_token,
             chat_id,
             line_messages,
             user_id=user_id,
+            correlation_id=correlation_id,
             started_at=started_at,
             observation=observation,
         )

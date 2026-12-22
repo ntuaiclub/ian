@@ -19,10 +19,12 @@
 #
 
 import asyncio
+from collections.abc import Callable, Coroutine, Sequence
 import time
 from datetime import date, datetime, timedelta
-from typing import Any, Callable, Coroutine
+from typing import Any
 
+from ian.application.notifications import DeliveryReport
 from ian.application.reminders import ReminderLoadError
 from ian.bootstrap import get_application
 from ian.domain.time import TZ_TPE
@@ -114,6 +116,24 @@ async def _report_job_failure(
     )
 
 
+def _format_summary(
+    now: datetime,
+    target_date: str,
+    event_titles: Sequence[str],
+    delivery: DeliveryReport,
+) -> str:
+    return (
+        f"```\n"
+        f"[REMINDER] {now:%Y-%m-%d %H:%M:%S}\n"
+        f"Events on {target_date}: {', '.join(event_titles)}\n"
+        f"Discord: {delivery.discord_ok} sent, {delivery.discord_fail} failed\n"
+        f"Facebook: {delivery.fb_ok} sent, {delivery.fb_fail} failed\n"
+        f"LINE: {delivery.line_ok} sent, {delivery.line_fail} failed\n"
+        f"Total deliveries: {delivery.sent_count}\n"
+        f"```"
+    )
+
+
 async def _run_once(target_date: str | None = None, dry: bool = False) -> None:
     started_at = time.monotonic()
     outcome = "error"
@@ -124,12 +144,10 @@ async def _run_once(target_date: str | None = None, dry: bool = False) -> None:
         now = datetime.now(TZ_TPE)
 
         if target_date is None:
-            tomorrow = now + timedelta(days=1)
-            target_date = tomorrow.strftime("%Y-%m-%d")
+            target_date = (now + timedelta(days=1)).strftime("%Y-%m-%d")
 
-        normalized_target_date = target_date.replace("/", "-")
         try:
-            parsed_target_date = date.fromisoformat(normalized_target_date)
+            parsed_target_date = date.fromisoformat(target_date.replace("/", "-"))
         except ValueError as error:
             await _report_job_failure(started_at, target_date, "load_events", error)
             return
@@ -150,27 +168,13 @@ async def _run_once(target_date: str | None = None, dry: bool = False) -> None:
             return
 
         events_found = result.event_count
-        if result.status == "no_events":
-            outcome = "success"
-            log_event(
-                "job_completed",
-                "reminder_runner",
-                status="success",
-                duration_ms=elapsed_ms(started_at),
-                job="daily_reminder",
-                target_date=target_date,
-                event_count=0,
-                recipient_count=0,
-            )
-            return
-
-        if result.status == "dry_run":
+        if result.status != "completed":
             outcome = "success"
             members_notified = result.recipient_count
             log_event(
                 "job_completed",
                 "reminder_runner",
-                status="dry_run",
+                status="dry_run" if result.status == "dry_run" else "success",
                 duration_ms=elapsed_ms(started_at),
                 job="daily_reminder",
                 target_date=target_date,
@@ -186,18 +190,6 @@ async def _run_once(target_date: str | None = None, dry: bool = False) -> None:
         members_notified = delivery.sent_count
         outcome = "failure" if delivery.failed_count else "success"
 
-        event_titles = ", ".join(result.event_titles)
-        summary = (
-            f"```\n"
-            f"[REMINDER] {now.strftime('%Y-%m-%d %H:%M:%S')}\n"
-            f"Events on {target_date}: {event_titles}\n"
-            f"Discord: {delivery.discord_ok} sent, {delivery.discord_fail} failed\n"
-            f"Facebook: {delivery.fb_ok} sent, {delivery.fb_fail} failed\n"
-            f"LINE: {delivery.line_ok} sent, {delivery.line_fail} failed\n"
-            f"Total deliveries: {delivery.sent_count}\n"
-            f"```"
-        )
-
         log_event(
             "job_completed",
             "reminder_runner",
@@ -210,7 +202,9 @@ async def _run_once(target_date: str | None = None, dry: bool = False) -> None:
             sent_count=delivery.sent_count,
             failed_count=delivery.failed_count,
         )
-        await _send_operational_log(summary)
+        await _send_operational_log(
+            _format_summary(now, target_date, result.event_titles, delivery)
+        )
     finally:
         metrics_service.record_reminder_run(
             outcome,

@@ -19,7 +19,6 @@
 #
 
 from collections.abc import Mapping
-import time
 from typing import Protocol
 
 
@@ -296,34 +295,3 @@ class ApplicationMetrics:
 
 
 NO_OP_METRICS = ApplicationMetrics(NoOpMetricSink())
-
-
-class GatewayRequest:
-    """Track one text request across background work and platform delivery."""
-
-    def __init__(self, metrics: ApplicationMetrics, platform: str):
-        self.metrics = metrics
-        self.platform = platform
-        self.started_at = time.monotonic()
-        self.stage = "ingress"
-        self.finished = False
-
-        metrics.start_gateway_request(platform)
-
-    def degraded(self, stage: str) -> None:
-        self.metrics.record_gateway_issue(self.platform, stage, "degraded")
-
-    def finish(self, outcome: str, *, failure_stage: str | None = None) -> None:
-        if self.finished:
-            return
-
-        self.finished = True
-        self.metrics.record_gateway_message(self.platform, outcome)
-        self.metrics.finish_gateway_request(
-            self.platform, outcome, time.monotonic() - self.started_at,
-        )
-
-        if outcome == "error":
-            self.metrics.record_gateway_issue(
-                self.platform, failure_stage or self.stage, "error",
-            )

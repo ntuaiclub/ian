@@ -22,41 +22,23 @@ from typing import Any, Dict
 
 from langchain_core.callbacks import BaseCallbackHandler
 
+from ian.infrastructure.agent.content import extract_tool_text
 from ian.infrastructure.agent.logging import RequestSummary, add_log
-from ian.utils.logging import redact_user_content
-
-
-def extract_text_from_output(output) -> str:
-    """從 tool output（通常是 ToolMessage）提取純文字內容。
-
-    避免對 ToolMessage 使用 str()，因為 Pydantic repr 會把 newline
-    escape 成 literal \\n，導致 URL regex 提取出帶有垃圾尾巴的 URL。
-    """
-    if hasattr(output, "content"):
-        content = output.content
-        if isinstance(content, str):
-            return content
-
-        if isinstance(content, list):
-            parts = []
-            for item in content:
-                if isinstance(item, dict) and "text" in item:
-                    parts.append(item["text"])
-                elif isinstance(item, str):
-                    parts.append(item)
-
-            return "\n".join(parts)
-
-    return str(output)
+from ian.utils.redaction import redact_user_content
 
 
 class DiscordLogCallbackHandler(BaseCallbackHandler):
     """LangChain callback handler 用於追蹤工具呼叫"""
 
-    def __init__(self, summary: RequestSummary | None = None):
+    def __init__(
+        self,
+        summary: RequestSummary | None = None,
+        tool_results: list[str] | None = None,
+    ):
         super().__init__()
 
-        self.tool_results: list[str] = []
+        # A caller may share one list to accumulate results across attempts.
+        self.tool_results = [] if tool_results is None else tool_results
         self.summary = summary
 
     def on_tool_start(
@@ -89,7 +71,7 @@ class DiscordLogCallbackHandler(BaseCallbackHandler):
             result=redact_user_content(str(output)),
         )
 
-        self.tool_results.append(extract_text_from_output(output))
+        self.tool_results.append(extract_tool_text(output))
 
     def on_tool_error(
         self,

@@ -207,20 +207,14 @@ def test_usage_logs_counts_without_exposing_user_id(monkeypatch, capsys):
 
 
 def test_session_cleanup_preserves_live_state_without_exposing_identity(monkeypatch, capsys):
-    live = {"last_interaction_time": 2.0, "agent": object(), "memory": object()}
+    live = {"last_interaction_time": 2.0, "agent": object()}
     monkeypatch.setattr(sessions, "sessions", {
         "private-expired-id": {"last_interaction_time": 0.0},
         "live": live,
     })
 
     with sessions.sessions_lock:
-        _session, created = sessions.upsert_session(
-            "private-session-id",
-            "Private Name",
-            "member",
-            "private-channel-id",
-            1.0,
-        )
+        _session, created = sessions.upsert_session("private-session-id", 1.0)
         sessions.clear_expired_sessions(2.0 + sessions.TIMEOUT_SECONDS)
     asyncio.run(sessions.clear_session("private-session-id"))
 
@@ -234,7 +228,5 @@ def test_session_cleanup_preserves_live_state_without_exposing_identity(monkeypa
         "session_clear_skipped",
     ]
     serialized = json.dumps(entries)
-    for sensitive in (
-        "private-expired-id", "private-session-id", "Private Name", "private-channel-id",
-    ):
+    for sensitive in ("private-expired-id", "private-session-id"):
         assert sensitive not in serialized

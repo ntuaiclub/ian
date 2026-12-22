@@ -29,7 +29,9 @@ import pytest
 
 from ian.domain.injection import INJECTION_REJECTION_MSG
 from ian.domain.urls import URL_PLACEHOLDER, validate_urls_in_response
-from ian.infrastructure.agent import runtime, sessions
+from ian.infrastructure.agent import runtime, sessions, workflow
+from ian.infrastructure.agent.prompt import SYS_PROMPT
+from ian.infrastructure.agent.requests import QueuedRequest
 
 
 def test_agent_runtime_allows_prompt_and_tool_result_urls():
@@ -42,7 +44,7 @@ def test_agent_runtime_allows_prompt_and_tool_result_urls():
     cleaned, rejected = validate_urls_in_response(
         response,
         tool_results=["講義連結：https://docs.example/slides"],
-        prompt_text=runtime.SYS_PROMPT,
+        prompt_text=SYS_PROMPT,
     )
 
     assert "https://bit.ly/ntuai-1142-member" in cleaned
@@ -55,7 +57,7 @@ def test_agent_runtime_replaces_hallucinated_urls_without_prompt_wrappers():
     cleaned, rejected = validate_urls_in_response(
         "社團網站 https://linktr.ee/ntuai ，假連結 https://fake.example/path",
         tool_results=[],
-        prompt_text=runtime.SYS_PROMPT,
+        prompt_text=SYS_PROMPT,
     )
 
     assert "https://linktr.ee/ntuai" in cleaned
@@ -87,24 +89,24 @@ def test_workflow_retries_only_when_url_validation_rejects(
     )
     monkeypatch.setattr(runtime, "request_queue", Queue())
     monkeypatch.setattr(sessions, "sessions", {})
-    monkeypatch.setattr(runtime, "add_log", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(runtime, "log_event", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(workflow, "add_log", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(workflow, "log_event", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(
-        runtime,
-        "_create_mcp_client",
+        workflow,
+        "create_mcp_client",
         lambda: SimpleNamespace(get_tools=AsyncMock(return_value=[])),
     )
     monkeypatch.setattr(
-        runtime,
+        workflow,
         "ChatGoogleGenerativeAI",
         lambda **_kwargs: SimpleNamespace(with_fallbacks=lambda _models: object()),
     )
     monkeypatch.setattr(
-        runtime, "create_agent", lambda **_kwargs: SimpleNamespace(ainvoke=invoke)
+        workflow, "create_agent", lambda **_kwargs: SimpleNamespace(ainvoke=invoke)
     )
     result = Future()
     runtime.request_queue.put(
-        (
+        QueuedRequest(
             "session-1",
             "User",
             "Question",
@@ -122,7 +124,7 @@ def test_workflow_retries_only_when_url_validation_rejects(
     )
     runtime.request_queue.put(None)
 
-    asyncio.run(runtime.run_agentic_workflow())
+    asyncio.run(workflow.run_agentic_workflow(runtime.request_queue))
 
     assert result.result(timeout=0) == expected_response
     assert invoke.await_count == expected_calls

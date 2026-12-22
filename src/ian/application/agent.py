@@ -125,38 +125,34 @@ class AgentService:
         outcome = "error"
 
         try:
-            try:
-                response = await self.adapter.generate(request)
-            except AgentExecutionError as error:
-                return AgentResult(text=str(error), should_reply=True, reason="error")
-
-            is_no_response, reaction_emoji = parse_no_response(response)
-            reason = (
-                "rejected" if response == INJECTION_REJECTION_MSG
-                else "usage_limit" if "已達今日使用上限" in response
-                else None
-            )
-
-            if reason == "usage_limit":
-                outcome = "rate_limited"
-            elif reason == "rejected":
-                outcome = "rejected"
-            elif is_no_response:
-                outcome = "no_response"
-            else:
-                outcome = "success"
-
-            return AgentResult(
-                text=response,
-                should_reply=not is_no_response,
-                reaction_emoji=reaction_emoji,
-                reason=reason,
-            )
+            result = await self._generate(request)
+            outcome = result.outcome
+            return result
         finally:
             self.metrics.record_agent_call(
                 outcome,
                 time.monotonic() - started_at,
             )
+
+    async def _generate(self, request: AgentRequest) -> AgentResult:
+        try:
+            response = await self.adapter.generate(request)
+        except AgentExecutionError as error:
+            return AgentResult(text=str(error), should_reply=True, reason="error")
+
+        reason = None
+        if response == INJECTION_REJECTION_MSG:
+            reason = "rejected"
+        elif "已達今日使用上限" in response:
+            reason = "usage_limit"
+
+        is_no_response, reaction_emoji = parse_no_response(response)
+        return AgentResult(
+            text=response,
+            should_reply=not is_no_response,
+            reaction_emoji=reaction_emoji,
+            reason=reason,
+        )
 
     async def clear(self, session_id: str) -> None:
         await self.adapter.clear(session_id)

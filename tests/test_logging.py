@@ -25,13 +25,11 @@ from datetime import UTC, datetime
 import pytest
 
 from ian.domain.time import TZ_TPE
-from ian.utils.logging import (
+from ian.utils.logging import StructuredLogger, elapsed_ms, log_event
+from ian.utils.redaction import (
     REDACTED,
-    StructuredLogger,
-    elapsed_ms,
     hash_email,
     hash_identifier,
-    log_event,
     redact_token,
     redact_user_content,
     sanitize_log_fields,

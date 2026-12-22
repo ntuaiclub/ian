@@ -28,106 +28,66 @@ sessions: dict[str, dict] = {}
 sessions_lock = threading.Lock()
 
 
-def clear_expired_sessions(current_timestamp: float):
+def clear_expired_sessions(now: float) -> None:
     """Clear all expired sessions. Caller must hold sessions_lock."""
-    for session_id, session in list(sessions.items()):
-        last_time = session.get("last_interaction_time")
-        if last_time is not None and (current_timestamp - last_time > TIMEOUT_SECONDS):
-            sessions.pop(session_id)
-            log_event(
-                "session_expired",
-                "agent_sessions",
-                status="cleared",
-                session_id=session_id,
-            )
-        elif last_time is None:
-            log_event(
-                "session_invalid",
-                "agent_sessions",
-                level="warning",
-                status="missing_timestamp",
-                session_id=session_id,
-            )
-
-
-def upsert_session(
-    session_id: str,
-    user_name: str,
-    user_role: str | list[str],
-    channel_id: str,
-    current_timestamp: float,
-) -> tuple[dict, bool]:
-    """Create or refresh a session. Caller must hold sessions_lock."""
-    if session_id not in sessions:
-        sessions[session_id] = {
-            "agent": None,
-            "memory": None,
-            "user_role": user_role,
-            "user_name": user_name,
-            "channel_id": channel_id,
-            "last_interaction_time": current_timestamp,
-        }
+    expired = [
+        session_id
+        for session_id, session in sessions.items()
+        if now - session["last_interaction_time"] > TIMEOUT_SECONDS
+    ]
+    for session_id in expired:
+        del sessions[session_id]
         log_event(
-            "session_created",
+            "session_expired",
             "agent_sessions",
-            status="success",
+            status="cleared",
             session_id=session_id,
         )
-        return sessions[session_id], True
 
-    sessions[session_id]["last_interaction_time"] = current_timestamp
-    sessions[session_id]["user_name"] = user_name
-    sessions[session_id]["channel_id"] = channel_id
+
+def upsert_session(session_id: str, now: float) -> tuple[dict, bool]:
+    """Create or refresh a session. Caller must hold sessions_lock."""
+    was_created = session_id not in sessions
+    session = sessions.setdefault(session_id, {"agent": None})
+    session["last_interaction_time"] = now
     log_event(
-        "session_updated",
+        "session_created" if was_created else "session_updated",
         "agent_sessions",
         status="success",
         session_id=session_id,
     )
-    return sessions[session_id], False
+    return session, was_created
 
 
-def set_session_agent(session_id: str, agent, memory):
-    """Set the LangGraph agent and memory. Caller must hold sessions_lock."""
+def set_session_agent(session_id: str, agent) -> None:
+    """Set the LangGraph agent, which owns its memory. Caller must hold sessions_lock."""
     sessions[session_id]["agent"] = agent
-    sessions[session_id]["memory"] = memory
 
 
-def get_session_agent_and_channel(session_id: str):
-    """Return the current agent and channel ID. Caller must hold sessions_lock."""
-    return sessions[session_id]["agent"], sessions[session_id].get("channel_id")
-
-
-def reset_session_agent(session_id: str, user_name: str):
+def reset_session_agent(session_id: str) -> None:
     """Clear damaged agent state after an invocation failure. Caller must hold sessions_lock."""
-    if session_id in sessions:
-        sessions[session_id]["agent"] = None
-        sessions[session_id]["memory"] = None
-        log_event(
-            "session_reset",
-            "agent_sessions",
-            level="warning",
-            status="success",
-            session_id=session_id,
-            reason="invalid_chat_history",
-        )
+    if session_id not in sessions:
+        return
+
+    sessions[session_id]["agent"] = None
+    log_event(
+        "session_reset",
+        "agent_sessions",
+        level="warning",
+        status="success",
+        session_id=session_id,
+        reason="invalid_chat_history",
+    )
 
 
-async def clear_session(session_id: str):
+async def clear_session(session_id: str) -> None:
     """手動清除指定 session（例如使用者執行 /clear）。"""
     with sessions_lock:
-        if session_id in sessions:
-            sessions.pop(session_id)
-            log_event(
-                "session_cleared",
-                "agent_sessions",
-                status="success",
-                session_id=session_id,
-            )
-        else:
-            log_event(
-                "session_clear_skipped",
-                "agent_sessions",
-                status="not_found",
-                session_id=session_id,
-            )
+        found = sessions.pop(session_id, None) is not None
+
+    log_event(
+        "session_cleared" if found else "session_clear_skipped",
+        "agent_sessions",
+        status="success" if found else "not_found",
+        session_id=session_id,
+    )

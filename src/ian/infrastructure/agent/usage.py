@@ -19,8 +19,9 @@
 #
 
 import threading
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 
+from ian.domain.time import TZ_TPE
 from ian.utils.logging import log_event
 
 DAILY_LIMIT = 10
@@ -30,41 +31,25 @@ usage_lock = threading.Lock()
 
 
 def check_and_update_usage(user_id: str) -> bool:
+    today = datetime.now(TZ_TPE).strftime("%Y-%m-%d")
+
     with usage_lock:
-        today_str = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d")
-        user_data = usage_tracker.get(user_id)
+        usage = usage_tracker.get(user_id)
+        if usage is None or usage["date"] != today:
+            usage = usage_tracker[user_id] = {"date": today, "count": 0}
 
-        if not user_data or user_data.get("date") != today_str:
-            usage_tracker[user_id] = {"date": today_str, "count": 1}
-            log_event(
-                "usage_updated",
-                "agent_usage",
-                status="allowed",
-                user_id=user_id,
-                usage_count=1,
-                usage_limit=DAILY_LIMIT,
-            )
-            return True
+        allowed = usage["count"] < DAILY_LIMIT
+        if allowed:
+            usage["count"] += 1
+        count = usage["count"]
 
-        if user_data["count"] < DAILY_LIMIT:
-            user_data["count"] += 1
-            log_event(
-                "usage_updated",
-                "agent_usage",
-                status="allowed",
-                user_id=user_id,
-                usage_count=user_data["count"],
-                usage_limit=DAILY_LIMIT,
-            )
-            return True
-
-        log_event(
-            "usage_limit_reached",
-            "agent_usage",
-            level="warning",
-            status="rate_limited",
-            user_id=user_id,
-            usage_count=user_data["count"],
-            usage_limit=DAILY_LIMIT,
-        )
-        return False
+    log_event(
+        "usage_updated" if allowed else "usage_limit_reached",
+        "agent_usage",
+        level="info" if allowed else "warning",
+        status="allowed" if allowed else "rate_limited",
+        user_id=user_id,
+        usage_count=count,
+        usage_limit=DAILY_LIMIT,
+    )
+    return allowed

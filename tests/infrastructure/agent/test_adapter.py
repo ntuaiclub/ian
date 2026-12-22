@@ -28,8 +28,17 @@ from unittest.mock import Mock
 import pytest
 
 from ian.application.agent import AgentExecutionError, AgentRequest, AgentService
-from ian.infrastructure.agent import langgraph, logging, runtime, sessions
+from ian.infrastructure.agent import (
+    langgraph,
+    logging,
+    mcp_client,
+    runtime,
+    sessions,
+    workflow,
+)
+from ian.infrastructure.agent.requests import QueuedRequest
 from ian.infrastructure.mcp_auth import current_caller
+from ian.utils.logging import request_correlation_id, request_platform
 
 
 class FakeDiscord:
@@ -61,9 +70,7 @@ async def test_langgraph_adapter_maps_request_to_runtime(monkeypatch, source_pla
         return "agent response"
 
     runtime_module = SimpleNamespace(
-        start_dispatcher=lambda name, current_time: calls.append(
-            ("start", name, current_time)
-        ),
+        start_dispatcher=lambda: calls.append(("start",)),
         chat_with_agent=chat,
     )
     monkeypatch.setattr(langgraph, "_load_runtime", lambda: runtime_module)
@@ -87,7 +94,7 @@ async def test_langgraph_adapter_maps_request_to_runtime(monkeypatch, source_pla
 
     assert result == "agent response"
     assert calls[0] == ("configure", discord, 123)
-    assert calls[1] == ("start", "User", {"timestamp": 456.0})
+    assert calls[1] == ("start",)
     assert calls[2][1][:6] == (
         "session-1",
         "User",
@@ -154,15 +161,15 @@ async def test_agent_request_queues_one_summary_including_all_tool_retries(
     class CallerCheckingQueue(Queue):
         def get(self, *args, **kwargs):
             assert current_caller.get() is None
-            assert runtime.request_correlation_id.get() is None
-            assert runtime.request_platform.get() == "unknown"
+            assert request_correlation_id.get() is None
+            assert request_platform.get() == "unknown"
             return super().get(*args, **kwargs)
 
     queued = []
     monkeypatch.setattr(logging, "local_logging", False)
     monkeypatch.setattr(logging.log_queue, "put", queued.append)
     monkeypatch.setattr(runtime, "request_queue", CallerCheckingQueue())
-    monkeypatch.setattr(runtime, "MCP_AUTH_SECRET", "test-only-mcp-secret-not-for-production-159")
+    monkeypatch.setattr(mcp_client, "MCP_AUTH_SECRET", "test-only-mcp-secret-not-for-production-159")
     monkeypatch.setattr(runtime, "dispatcher_future", None)
     monkeypatch.setattr(runtime, "pending_requests", set())
     monkeypatch.setattr(runtime, "start_dispatcher", lambda *_args: None)
@@ -172,7 +179,7 @@ async def test_agent_request_queues_one_summary_including_all_tool_retries(
         "abandoned-session": {"last_interaction_time": 1.0},
     })
     monkeypatch.setattr(
-        runtime,
+        workflow,
         "ChatGoogleGenerativeAI",
         lambda **_kwargs: SimpleNamespace(with_fallbacks=lambda _models: object()),
     )
@@ -181,7 +188,7 @@ async def test_agent_request_queues_one_summary_including_all_tool_retries(
         return []
 
     monkeypatch.setattr(
-        runtime, "MultiServerMCPClient",
+        mcp_client, "MultiServerMCPClient",
         lambda _config, **_kwargs: SimpleNamespace(get_tools=get_tools)
     )
     attempts = {}
@@ -198,9 +205,9 @@ async def test_agent_request_queues_one_summary_including_all_tool_retries(
         attempts[session_id] = attempts.get(session_id, 0) + 1
         correlations.append((
             config["metadata"]["correlation_id"],
-            runtime.request_correlation_id.get(),
+            request_correlation_id.get(),
             config["metadata"]["platform"],
-            runtime.request_platform.get(),
+            request_platform.get(),
             {"Discord": "discord", "FB": "facebook", "LINE": "line"}[session_id],
         ))
         callback = config["callbacks"][0]
@@ -213,13 +220,13 @@ async def test_agent_request_queues_one_summary_including_all_tool_retries(
         return {"messages": [SimpleNamespace(content="answer" * 40)]}
 
     monkeypatch.setattr(
-        runtime, "create_agent", lambda **_kwargs: SimpleNamespace(ainvoke=invoke)
+        workflow, "create_agent", lambda **_kwargs: SimpleNamespace(ainvoke=invoke)
     )
     adapter = langgraph.LangGraphAgentAdapter(None, 0)
     monkeypatch.setattr(adapter, "_configure_logging", lambda: logging)
     metrics = Mock()
     service = AgentService(adapter, metrics)
-    worker = asyncio.create_task(runtime.run_agentic_workflow())
+    worker = asyncio.create_task(workflow.run_agentic_workflow(runtime.request_queue))
     try:
         responses = await asyncio.wait_for(
             asyncio.gather(*(
@@ -252,8 +259,8 @@ async def test_agent_request_queues_one_summary_including_all_tool_retries(
         config_id == context_id and source == context_source == expected
         for config_id, context_id, source, context_source, expected in correlations
     )
-    assert runtime.request_correlation_id.get() is None
-    assert runtime.request_platform.get() == "unknown"
+    assert request_correlation_id.get() is None
+    assert request_platform.get() == "unknown"
     assert current_caller.get() is None
     assert [call.args[0] for call in metrics.record_agent_call.call_args_list] == [
         "error" if fail else "success"
@@ -281,15 +288,15 @@ async def test_runtime_isolates_request_context_across_completion_and_cancellati
     class ContextCheckingQueue(Queue):
         def get(self, *args, **kwargs):
             assert current_caller.get() is None
-            assert runtime.request_correlation_id.get() == "dispatcher"
-            assert runtime.request_platform.get() == "unknown"
+            assert request_correlation_id.get() == "dispatcher"
+            assert request_platform.get() == "unknown"
             return super().get(*args, **kwargs)
 
     monkeypatch.setattr(runtime, "request_queue", ContextCheckingQueue())
     monkeypatch.setattr(sessions, "sessions", {})
-    monkeypatch.setattr(runtime, "add_log", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(workflow, "add_log", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(
-        runtime, "ChatGoogleGenerativeAI",
+        workflow, "ChatGoogleGenerativeAI",
         lambda **_kwargs: SimpleNamespace(with_fallbacks=lambda _models: object()),
     )
     finished_contexts = []
@@ -297,18 +304,18 @@ async def test_runtime_isolates_request_context_across_completion_and_cancellati
     async def get_tools():
         return []
 
-    async def workflow():
+    async def run_workflow():
         try:
-            await runtime.run_agentic_workflow()
+            await workflow.run_agentic_workflow(runtime.request_queue)
         finally:
             finished_contexts.append((
                 current_caller.get(),
-                runtime.request_correlation_id.get(),
-                runtime.request_platform.get(),
+                request_correlation_id.get(),
+                request_platform.get(),
             ))
 
     monkeypatch.setattr(
-        runtime, "_create_mcp_client",
+        workflow, "create_mcp_client",
         lambda: SimpleNamespace(get_tools=get_tools),
     )
     started = asyncio.Event()
@@ -318,8 +325,8 @@ async def test_runtime_isolates_request_context_across_completion_and_cancellati
         assert caller is not None
         assert config["configurable"]["thread_id"] == "session"
         assert caller.account_id == config["metadata"]["correlation_id"]
-        assert runtime.request_correlation_id.get() == caller.account_id
-        assert runtime.request_platform.get() == "local"
+        assert request_correlation_id.get() == caller.account_id
+        assert request_platform.get() == "local"
         if caller.account_id == "first":
             if failure_stage == "invoke":
                 raise RuntimeError("invocation failed")
@@ -337,13 +344,13 @@ async def test_runtime_isolates_request_context_across_completion_and_cancellati
             raise RuntimeError("session creation failed")
         return SimpleNamespace(ainvoke=invoke)
 
-    monkeypatch.setattr(runtime, "create_agent", create_agent)
+    monkeypatch.setattr(workflow, "create_agent", create_agent)
     results = [Future(), Future()]
     summary = logging.RequestSummary(
         platform="Discord", correlation_id="first",
     )
     for account_id, result in zip(("first", "second"), results):
-        runtime.request_queue.put((
+        runtime.request_queue.put(QueuedRequest(
             "session", "User", "question", "visitor",
             float("nan") if failure_stage == "timestamp" and account_id == "first" else 1,
             "channel", "Discord", account_id, None,
@@ -352,10 +359,10 @@ async def test_runtime_isolates_request_context_across_completion_and_cancellati
         ))
     runtime.request_queue.put(None)
 
-    token = runtime.request_correlation_id.set("dispatcher")
+    token = request_correlation_id.set("dispatcher")
     try:
         if failure_stage == "cancel":
-            worker = asyncio.create_task(workflow())
+            worker = asyncio.create_task(run_workflow())
             try:
                 await asyncio.wait_for(started.wait(), timeout=1)
             finally:
@@ -363,7 +370,7 @@ async def test_runtime_isolates_request_context_across_completion_and_cancellati
                 with pytest.raises(asyncio.CancelledError):
                     await worker
         else:
-            await asyncio.wait_for(workflow(), timeout=1)
+            await asyncio.wait_for(run_workflow(), timeout=1)
             if failure_stage == "success":
                 assert results[0].result() == "answer"
                 assert creations == 1
@@ -378,7 +385,7 @@ async def test_runtime_isolates_request_context_across_completion_and_cancellati
             assert results[1].result() == "answer"
         assert finished_contexts == [(None, "dispatcher", "unknown")]
     finally:
-        runtime.request_correlation_id.reset(token)
+        request_correlation_id.reset(token)
 
 
 @pytest.mark.asyncio
@@ -462,11 +469,11 @@ def test_dispatcher_starts_once_without_accumulating_callbacks_across_event_loop
     monkeypatch.setattr(runtime, "check_and_update_usage", lambda _: True)
     monkeypatch.setattr(runtime, "log_event", lambda *args, **kwargs: None)
     monkeypatch.setattr(
-        runtime.request_queue, "put", lambda request: request[-1].set_result("answer")
+        runtime.request_queue, "put", lambda request: request.future.set_result("answer")
     )
 
-    first = runtime.start_dispatcher("User", {"timestamp": 1})
-    second = runtime.start_dispatcher("User", {"timestamp": 1})
+    first = runtime.start_dispatcher()
+    second = runtime.start_dispatcher()
 
     assert first is second
     assert calls.count("thread_start") == 1
@@ -508,10 +515,10 @@ async def test_dispatcher_recovers_on_next_request_without_replaying_failed_requ
     monkeypatch.setattr(runtime, "start_log_processor", lambda: None)
     monkeypatch.setattr(runtime, "check_and_update_usage", lambda _: True)
     monkeypatch.setattr(runtime, "detect_prompt_injection", lambda _: False)
-    monkeypatch.setattr(runtime, "add_log", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(workflow, "add_log", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(runtime, "log_event", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(
-        runtime, "ChatGoogleGenerativeAI",
+        workflow, "ChatGoogleGenerativeAI",
         lambda **_kwargs: SimpleNamespace(with_fallbacks=lambda _models: object()),
     )
 
@@ -527,10 +534,10 @@ async def test_dispatcher_recovers_on_next_request_without_replaying_failed_requ
         return {"messages": [SimpleNamespace(content="answer")]}
 
     monkeypatch.setattr(
-        runtime, "_create_mcp_client", lambda: SimpleNamespace(get_tools=get_tools),
+        workflow, "create_mcp_client", lambda: SimpleNamespace(get_tools=get_tools),
     )
     monkeypatch.setattr(
-        runtime, "create_agent", lambda **_kwargs: SimpleNamespace(ainvoke=invoke),
+        workflow, "create_agent", lambda **_kwargs: SimpleNamespace(ainvoke=invoke),
     )
     adapter = langgraph.LangGraphAgentAdapter(None, 0)
     monkeypatch.setattr(
@@ -614,13 +621,13 @@ def test_dispatcher_restart_serializes_starts_and_ignores_stale_callbacks(
     monkeypatch.setattr(runtime, "start_log_processor", lambda: None)
     monkeypatch.setattr(runtime, "log_event", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(runtime.asyncio, "run_coroutine_threadsafe", schedule)
-    loop = runtime.start_dispatcher("Test", {})
+    loop = runtime.start_dispatcher()
     thread = runtime.dispatcher_thread
     try:
         assert runtime.dispatcher_started is delay_callback
         with ThreadPoolExecutor(max_workers=8) as callers:
             starts = list(callers.map(
-                lambda _: runtime.start_dispatcher("Test", {}), range(16),
+                lambda _: runtime.start_dispatcher(), range(16),
             ))
         assert all(start is loop for start in starts)
         assert runtime.dispatcher_thread is thread
@@ -710,7 +717,7 @@ async def test_request_timeout_cleans_up_without_cancelling_dispatcher(monkeypat
         )
 
     assert not runtime.pending_requests
-    assert queued[0][-1].cancelled()
+    assert queued[0].future.cancelled()
     assert not workflow.done()
     workflow.cancel()
 
@@ -719,7 +726,7 @@ async def test_request_timeout_cleans_up_without_cancelling_dispatcher(monkeypat
 def test_local_dispatcher_shutdown_releases_queue_waiter_and_surfaces_startup_errors(
     monkeypatch, fail_startup
 ):
-    async def workflow():
+    async def run_workflow(_queue):
         if fail_startup:
             raise RuntimeError("startup failed")
         await asyncio.to_thread(runtime.request_queue.get)
@@ -731,11 +738,11 @@ def test_local_dispatcher_shutdown_releases_queue_waiter_and_surfaces_startup_er
     monkeypatch.setattr(runtime, "dispatcher_future", None)
     monkeypatch.setattr(runtime, "dispatcher_thread", None)
     monkeypatch.setattr(runtime, "start_log_processor", lambda: None)
-    monkeypatch.setattr(runtime, "run_agentic_workflow", workflow)
+    monkeypatch.setattr(runtime, "run_agentic_workflow", run_workflow)
     monkeypatch.setattr(runtime, "check_and_update_usage", lambda _: True)
     monkeypatch.setattr(runtime, "add_log", lambda *args, **kwargs: None)
 
-    loop = runtime.start_dispatcher("Test", {})
+    loop = runtime.start_dispatcher()
     thread = runtime.dispatcher_thread
     try:
         if fail_startup:
