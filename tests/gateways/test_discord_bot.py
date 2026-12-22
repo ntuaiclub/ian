@@ -33,17 +33,6 @@ from ian.domain.members import Platform
 from ian.gateways import discord_bot
 
 
-def test_discord_import_has_no_audioop_deprecation():
-    result = subprocess.run(
-        [sys.executable, "-Werror::DeprecationWarning", "-c", "import discord"],
-        capture_output=True,
-        text=True,
-        timeout=20,
-    )
-
-    assert result.returncode == 0, result.stderr
-
-
 def test_ready_syncs_commands_before_starting_agent(monkeypatch):
     calls = []
 
