@@ -41,7 +41,6 @@ from ian.utils.logging import log_event
 
 
 loop_agent: asyncio.AbstractEventLoop | None = None
-dispatcher_started = False
 dispatcher_lock = threading.Lock()
 dispatcher_future: Future | None = None
 dispatcher_thread: threading.Thread | None = None
@@ -71,13 +70,10 @@ def _dispatcher_error(workflow: Future) -> BaseException:
 
 def _on_dispatcher_done(workflow: Future) -> None:
     """Fail every outstanding request when the current dispatcher exits."""
-    global dispatcher_started
-
     with pending_requests_lock:
         if workflow is not dispatcher_future:
             return
 
-        dispatcher_started = False
         requests = tuple(pending_requests)
         pending_requests.clear()
 
@@ -96,7 +92,7 @@ def _on_dispatcher_done(workflow: Future) -> None:
 
 def start_dispatcher() -> asyncio.AbstractEventLoop | None:
     """Start a worker, reusing the event-loop thread after a worker failure."""
-    global dispatcher_started, dispatcher_future
+    global dispatcher_future
 
     # 確保 log processor 已啟動
     start_log_processor()
@@ -115,7 +111,6 @@ def start_dispatcher() -> asyncio.AbstractEventLoop | None:
             )
 
             # Registering on an already-completed Future invokes this inline.
-            dispatcher_started = True
             dispatcher_future.add_done_callback(_on_dispatcher_done)
         except Exception as error:
             log_event(
@@ -163,7 +158,7 @@ async def _shutdown_dispatcher() -> None:
 
 def stop_dispatcher() -> None:
     """Stop the dispatcher owned by this process and cancel queued requests."""
-    global loop_agent, dispatcher_started, dispatcher_future, dispatcher_thread
+    global loop_agent, dispatcher_future, dispatcher_thread
 
     with dispatcher_lock:
         if loop_agent is None:
@@ -184,7 +179,6 @@ def stop_dispatcher() -> None:
 
             loop_agent.close()
             loop_agent = None
-            dispatcher_started = False
             dispatcher_future = None
             dispatcher_thread = None
 

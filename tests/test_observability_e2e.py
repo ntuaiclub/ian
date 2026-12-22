@@ -170,7 +170,6 @@ def test_observability_collection_chain(monkeypatch, capsys):
     monkeypatch.setattr(runtime, "pending_requests", set())
     monkeypatch.setattr(runtime, "dispatcher_thread", None)
     monkeypatch.setattr(runtime, "dispatcher_future", None)
-    monkeypatch.setattr(runtime, "dispatcher_started", False)
     monkeypatch.setattr(runtime, "loop_agent", None)
     monkeypatch.setattr(workflow, "GOOGLE_API_KEY", "e2e-not-a-real-key")
     secret = "e2e-only-mcp-secret-not-for-production-159"

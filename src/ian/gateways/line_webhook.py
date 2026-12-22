@@ -190,10 +190,7 @@ async def process_line_message_task(
             observation.finish("error")
             return
 
-        observation.finish(
-            agent_result.outcome,
-            failure_stage="agent" if agent_result.reason == "error" else None,
-        )
+        observation.finish(agent_result.outcome, failure_stage=agent_result.failure_stage)
 
         await asyncio.to_thread(
             chat_history_service.record,

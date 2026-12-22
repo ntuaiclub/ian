@@ -453,7 +453,6 @@ def test_dispatcher_starts_once_without_accumulating_callbacks_across_event_loop
             calls.append("thread_start")
 
     monkeypatch.setattr(runtime, "loop_agent", None)
-    monkeypatch.setattr(runtime, "dispatcher_started", False)
     monkeypatch.setattr(runtime, "dispatcher_future", None)
     monkeypatch.setattr(runtime, "dispatcher_thread", None)
     monkeypatch.setattr(runtime, "pending_requests", set())
@@ -507,7 +506,6 @@ async def test_dispatcher_recovers_on_next_request_without_replaying_failed_requ
     invoked = []
     monkeypatch.setattr(runtime, "request_queue", Queue())
     monkeypatch.setattr(runtime, "loop_agent", None)
-    monkeypatch.setattr(runtime, "dispatcher_started", False)
     monkeypatch.setattr(runtime, "dispatcher_future", None)
     monkeypatch.setattr(runtime, "dispatcher_thread", None)
     monkeypatch.setattr(runtime, "pending_requests", set())
@@ -614,7 +612,6 @@ def test_dispatcher_restart_serializes_starts_and_ignores_stale_callbacks(
 
     monkeypatch.setattr(runtime, "request_queue", Queue())
     monkeypatch.setattr(runtime, "loop_agent", None)
-    monkeypatch.setattr(runtime, "dispatcher_started", False)
     monkeypatch.setattr(runtime, "dispatcher_future", None)
     monkeypatch.setattr(runtime, "dispatcher_thread", None)
     monkeypatch.setattr(runtime, "pending_requests", set())
@@ -624,7 +621,6 @@ def test_dispatcher_restart_serializes_starts_and_ignores_stale_callbacks(
     loop = runtime.start_dispatcher()
     thread = runtime.dispatcher_thread
     try:
-        assert runtime.dispatcher_started is delay_callback
         with ThreadPoolExecutor(max_workers=8) as callers:
             starts = list(callers.map(
                 lambda _: runtime.start_dispatcher(), range(16),
@@ -633,7 +629,6 @@ def test_dispatcher_restart_serializes_starts_and_ignores_stale_callbacks(
         assert runtime.dispatcher_thread is thread
         assert scheduled == [loop, loop]
         assert runtime.dispatcher_future is healthy
-        assert runtime.dispatcher_started
 
         pending = Future()
         runtime.pending_requests.add(pending)
@@ -644,7 +639,6 @@ def test_dispatcher_restart_serializes_starts_and_ignores_stale_callbacks(
             runtime._on_dispatcher_done(failed)
         assert not pending.done()
         assert runtime.request_queue.qsize() == 1
-        assert runtime.dispatcher_started
         healthy.cancel()
         with pytest.raises(RuntimeError, match="cancelled"):
             pending.result()
@@ -734,7 +728,6 @@ def test_local_dispatcher_shutdown_releases_queue_waiter_and_surfaces_startup_er
 
     monkeypatch.setattr(runtime, "request_queue", Queue())
     monkeypatch.setattr(runtime, "loop_agent", None)
-    monkeypatch.setattr(runtime, "dispatcher_started", False)
     monkeypatch.setattr(runtime, "dispatcher_future", None)
     monkeypatch.setattr(runtime, "dispatcher_thread", None)
     monkeypatch.setattr(runtime, "start_log_processor", lambda: None)
@@ -755,5 +748,5 @@ def test_local_dispatcher_shutdown_releases_queue_waiter_and_surfaces_startup_er
 
     assert loop.is_closed()
     assert not thread.is_alive()
-    assert runtime.dispatcher_started is False
+    assert runtime.dispatcher_future is None
     assert runtime.request_queue.empty()

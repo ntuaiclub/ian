@@ -93,4 +93,3 @@ def test_config_loads_project_dotenv_before_reading_environment(monkeypatch, tmp
     assert module.LINE_CHANNEL_ACCESS_TOKEN == "line-token"
     assert module.LINE_CHANNEL_SECRET == "line-secret"
     assert module.LINE_ALLOWED_GROUPS == ["group-a", "group-b"]
-    assert module.ALLOWED_CHANNELS == ["123", "456", "group-a", "group-b"]

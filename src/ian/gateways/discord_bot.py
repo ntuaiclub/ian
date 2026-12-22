@@ -138,10 +138,7 @@ async def _answer_question(interaction: discord.Interaction, prompt: str, *, sou
         for chunk in split_message_chunks(result.text, max_chunks=None):
             await interaction.followup.send(chunk)
 
-        observation.finish(
-            result.outcome,
-            failure_stage="agent" if result.reason == "error" else None,
-        )
+        observation.finish(result.outcome, failure_stage=result.failure_stage)
 
         if source == "slash_command":
             chat_history_service.record(

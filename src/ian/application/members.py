@@ -100,15 +100,6 @@ class MemberService:
 
         return await self.repository.find_user_by_email(normalized)
 
-    async def get_member_role(
-        self,
-        platform: str | Platform,
-        account_id: str,
-        now: datetime | None = None,
-    ) -> str:
-        user = await self.find_user_by_platform(platform, account_id)
-        return user.member_role(now) if user else MemberTier.NON_MEMBER.label
-
     async def get_member_tier(
         self,
         platform: str | Platform,

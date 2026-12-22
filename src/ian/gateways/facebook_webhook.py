@@ -24,6 +24,7 @@ import time
 from typing import Any
 from uuid import uuid4
 
+from ian.application.agent import AgentResult
 from ian.application.gateway_request import GatewayRequest
 from ian.bootstrap import get_application
 from ian.domain.members import Platform
@@ -126,41 +127,22 @@ async def process_message_task(
                 reason="agent_decision",
             )
 
-            delivered = True
-            if agent_result.reaction_emoji and mid:
-                delivered = await asyncio.to_thread(
-                    send_reaction,
-                    sender_id,
-                    mid,
-                    agent_result.reaction_emoji,
-                    correlation_id,
-                )
-            observation.finish(agent_result.outcome if delivered else "error")
-            return
-
-        delivered = await asyncio.to_thread(
-            send_message,
-            sender_id,
-            agent_result.text,
-            correlation_id,
-        )
+        delivered = await _deliver_result(sender_id, mid, agent_result, correlation_id)
         if not delivered:
             observation.finish("error")
             return
 
-        observation.finish(
-            agent_result.outcome,
-            failure_stage="agent" if agent_result.reason == "error" else None,
-        )
+        observation.finish(agent_result.outcome, failure_stage=agent_result.failure_stage)
 
-        await asyncio.to_thread(
-            chat_history_service.record,
-            platform=Platform.FB,
-            sender_id=sender_id,
-            user_name=user_name,
-            user_message=user_message,
-            bot_response=agent_result.text,
-        )
+        if agent_result.should_reply:
+            await asyncio.to_thread(
+                chat_history_service.record,
+                platform=Platform.FB,
+                sender_id=sender_id,
+                user_name=user_name,
+                user_message=user_message,
+                bot_response=agent_result.text,
+            )
 
     except Exception as e:
         observation.finish("error")
@@ -184,6 +166,21 @@ async def process_message_task(
         )
     finally:
         observation.finish("error")
+
+
+async def _deliver_result(
+    sender_id: str, mid: str | None, result: AgentResult, correlation_id: str,
+) -> bool:
+    """Send the reply or reaction; having nothing to send counts as delivered."""
+    if result.should_reply:
+        return await asyncio.to_thread(
+            send_message, sender_id, result.text, correlation_id
+        )
+    if result.reaction_emoji and mid:
+        return await asyncio.to_thread(
+            send_reaction, sender_id, mid, result.reaction_emoji, correlation_id
+        )
+    return True
 
 
 def handle_facebook_messages(data: dict[str, Any]) -> None:

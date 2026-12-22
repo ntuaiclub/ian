@@ -65,6 +65,11 @@ class AgentResult:
             return "rejected"
         return "success" if self.should_reply else "no_response"
 
+    @property
+    def failure_stage(self) -> str | None:
+        """Attribute a delivered error reply to generation, not delivery."""
+        return "agent" if self.reason == "error" else None
+
 
 class AgentPort(Protocol):
     async def generate(self, request: AgentRequest) -> str: ...
