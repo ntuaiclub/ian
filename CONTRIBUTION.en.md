@@ -8,7 +8,7 @@ Read the relevant source and tests before making changes.
 
 ## Environment setup
 
-Use Python 3.11 and `uv`:
+Use Python 3.13 and `uv`:
 
 ```bash
 make setup

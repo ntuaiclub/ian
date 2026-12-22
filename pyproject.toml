@@ -3,7 +3,7 @@ name = "ian"
 version = "0.0.0"
 description = "Multi-platform AI assistant for NTU AI Club."
 readme = "README.md"
-requires-python = ">=3.11,<3.12"
+requires-python = ">=3.13,<3.14"
 license = "GPL-3.0-or-later"
 dependencies = [
     "flask[async]",

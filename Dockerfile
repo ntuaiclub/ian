@@ -20,7 +20,7 @@
 
 # Dockerfile
 
-FROM python:3.11-slim-bookworm AS dependencies
+FROM python:3.13-slim-bookworm AS dependencies
 
 ENV DEBIAN_FRONTEND=noninteractive
 
@@ -42,7 +42,7 @@ COPY pyproject.toml uv.lock .python-version ./
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked --no-dev --no-install-project
 
-FROM python:3.11-slim-bookworm AS runtime
+FROM python:3.13-slim-bookworm AS runtime
 
 ENV DEBIAN_FRONTEND=noninteractive
 
