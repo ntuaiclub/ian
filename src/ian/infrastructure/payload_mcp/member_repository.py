@@ -22,7 +22,7 @@ import json
 from collections import defaultdict
 from typing import Any, TypeVar
 
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from ian.domain.members import Membership, Platform, User
 from ian.infrastructure.payload_mcp.client import (
@@ -35,7 +35,14 @@ from ian.infrastructure.payload_mcp.client import (
 from ian.utils.logging import log_event
 
 
-_Document = TypeVar("_Document", User, Membership)
+class MembershipJoin(BaseModel):
+    """The users.memberships join field as returned with depth 1."""
+
+    docs: list[Membership]
+    hasNextPage: bool = False
+
+
+_Document = TypeVar("_Document", User, Membership, MembershipJoin)
 
 USER_SELECT = {
     "id": True,
@@ -141,6 +148,27 @@ class PayloadMcpMemberRepository:
                 f"MCP {name} response violates the schema"
             ) from error
 
+    async def _find_user_documents(
+        self,
+        *,
+        where: dict[str, Any] | None,
+        limit: int,
+        page: int = 1,
+        with_memberships: bool = False,
+    ) -> list[dict[str, Any]]:
+        select = {**USER_SELECT, "memberships": True} if with_memberships else USER_SELECT
+        arguments: dict[str, Any] = {
+            # depth 1 populates the memberships join; select keeps other fields out.
+            "depth": 1 if with_memberships else 0,
+            "limit": limit,
+            "page": page,
+            "select": json.dumps(select, separators=(",", ":")),
+        }
+        if where is not None:
+            arguments["where"] = json.dumps(where, separators=(",", ":"))
+
+        return await self._call_documents("findUsers", arguments)
+
     async def _find_users(
         self,
         *,
@@ -148,16 +176,7 @@ class PayloadMcpMemberRepository:
         limit: int = 2,
         page: int = 1,
     ) -> list[User]:
-        arguments: dict[str, Any] = {
-            "depth": 0,
-            "limit": limit,
-            "page": page,
-            "select": json.dumps(USER_SELECT, separators=(",", ":")),
-        }
-        if where is not None:
-            arguments["where"] = json.dumps(where, separators=(",", ":"))
-
-        documents = await self._call_documents("findUsers", arguments)
+        documents = await self._find_user_documents(where=where, limit=limit, page=page)
         return self._parse_documents(User, documents, operation="findUsers")
 
     async def list_memberships(self, user_id: int | None = None) -> list[Membership]:
@@ -189,38 +208,51 @@ class PayloadMcpMemberRepository:
 
             page += 1
 
-    async def _with_memberships(self, user: User | None) -> User | None:
-        if user is None:
+    async def _find_user(
+        self,
+        where: dict[str, Any],
+        lookup: str,
+        limit: int = 2,
+    ) -> User | None:
+        """Find one user and their memberships in a single findUsers call."""
+        documents = await self._find_user_documents(
+            where=where, limit=limit, with_memberships=True
+        )
+        if len(documents) > 1:
+            raise DuplicateMemberError(f"multiple users matched {lookup}")
+        if not documents:
             return None
 
-        memberships = await self.list_memberships(user.id)
-        return user.model_copy(update={"memberships": memberships})
+        document = dict(documents[0])
+        join = document.pop("memberships", None)
+        [user] = self._parse_documents(User, [document], operation="findUsers")
+        [memberships] = self._parse_documents(
+            MembershipJoin, [join], operation="findUsers"
+        )
 
-    @staticmethod
-    def _unique_user(users: list[User], lookup: str) -> User | None:
-        if len(users) > 1:
-            raise DuplicateMemberError(f"multiple users matched {lookup}")
-        return users[0] if users else None
+        if memberships.hasNextPage:
+            # The join returns a limited page; load the rest instead of truncating.
+            return user.model_copy(
+                update={"memberships": await self.list_memberships(user.id)}
+            )
+
+        return user.model_copy(update={"memberships": memberships.docs})
 
     async def find_user_by_id(self, user_id: int) -> User | None:
         # Direct ID lookup returns unfenced JSON, unlike collection queries.
-        users = await self._find_users(where={"id": {"equals": user_id}}, limit=1)
-        return await self._with_memberships(self._unique_user(users, "id"))
+        return await self._find_user({"id": {"equals": user_id}}, "id", limit=1)
 
     async def find_user_by_email(self, email: str) -> User | None:
-        users = await self._find_users(where={"email": {"equals": email}})
-        return await self._with_memberships(self._unique_user(users, "email"))
+        return await self._find_user({"email": {"equals": email}}, "email")
 
     async def find_user_by_platform(
         self,
         platform: Platform,
         account_id: str,
     ) -> User | None:
-        users = await self._find_users(
-            where={platform.account_field: {"equals": account_id}}
-        )
-        return await self._with_memberships(
-            self._unique_user(users, platform.account_field)
+        return await self._find_user(
+            {platform.account_field: {"equals": account_id}},
+            platform.account_field,
         )
 
     async def list_users_with_memberships(self) -> list[User]:
