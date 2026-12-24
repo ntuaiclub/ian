@@ -56,6 +56,7 @@ def user_doc(user_id: int = 10) -> dict:
         "line_acc_id": None,
         "subscribe": "discord",
         "personal_prompt": None,
+        "memberships": {"docs": [membership_doc(user_id)], "hasNextPage": False},
     }
 
 
@@ -81,7 +82,7 @@ class QueueCaller:
 
 @pytest.mark.asyncio
 async def test_find_user_by_email_uses_whitelisted_fields_and_memberships():
-    caller = QueueCaller(mcp_text(user_doc()), mcp_text(membership_doc()))
+    caller = QueueCaller(mcp_text(user_doc()))
     repository = PayloadMcpMemberRepository(caller)
 
     user = await repository.find_user_by_email("test@example.test")
@@ -89,9 +90,9 @@ async def test_find_user_by_email_uses_whitelisted_fields_and_memberships():
     assert user is not None
     assert user.id == 10
     assert user.memberships[0].tier == 2
-    tool, arguments = caller.calls[0]
+    [(tool, arguments)] = caller.calls
     assert tool == "findUsers"
-    assert arguments["depth"] == 0
+    assert arguments["depth"] == 1
     assert json.loads(arguments["where"]) == {
         "email": {"equals": "test@example.test"}
     }
@@ -99,6 +100,19 @@ async def test_find_user_by_email_uses_whitelisted_fields_and_memberships():
     assert "account" not in selected
     assert "session" not in selected
     assert "banned" not in selected
+    assert selected["memberships"] is True
+
+
+@pytest.mark.asyncio
+async def test_find_user_loads_remaining_memberships_when_join_is_paged():
+    paged = {**user_doc(), "memberships": {"docs": [], "hasNextPage": True}}
+    caller = QueueCaller(mcp_text(paged), mcp_text(membership_doc()))
+    repository = PayloadMcpMemberRepository(caller)
+
+    user = await repository.find_user_by_email("test@example.test")
+
+    assert user.memberships[0].tier == 2
+    assert [tool for tool, _ in caller.calls] == ["findUsers", "findMemberships"]
 
 
 @pytest.mark.asyncio
@@ -139,11 +153,7 @@ async def test_update_user_reads_back_using_collection_query(fields):
                 return f'Resource from collection "users":\n{json.dumps(updated_doc)}'
             return await super().call_tool(name, arguments)
 
-    caller = PayloadCaller(
-        mcp_text(updated_doc),
-        mcp_text(updated_doc),
-        mcp_text(membership_doc()),
-    )
+    caller = PayloadCaller(mcp_text(updated_doc), mcp_text(updated_doc))
     repository = PayloadMcpMemberRepository(caller)
 
     updated = await repository.update_user(10, fields)
@@ -175,7 +185,7 @@ async def test_update_user_resolves_ambiguous_transport_failure_by_read_back(per
                 raise PayloadMcpTransportError("connection lost during write")
             return self.responses.popleft()
 
-    caller = AmbiguousCaller(mcp_text(current_doc), mcp_text(membership_doc()))
+    caller = AmbiguousCaller(mcp_text(current_doc))
     repository = PayloadMcpMemberRepository(caller)
 
     if persisted:
@@ -204,12 +214,24 @@ async def test_update_user_resolves_ambiguous_transport_failure_by_read_back(per
         ),
         (
             [
-                mcp_text(user_doc()),
-                mcp_text({**membership_doc(), "tier": "private-invalid-value"}),
+                mcp_text(
+                    {
+                        **user_doc(),
+                        "memberships": {
+                            "docs": [{**membership_doc(), "tier": "private-invalid-value"}],
+                        },
+                    }
+                ),
             ],
-            "findMemberships",
-            "invalid_membership_schema",
-            [{"field": ["tier"], "type": "int_parsing"}],
+            "findUsers",
+            "invalid_membershipjoin_schema",
+            [{"field": ["docs", 0, "tier"], "type": "int_parsing"}],
+        ),
+        (
+            [mcp_text({**user_doc(), "memberships": None})],
+            "findUsers",
+            "invalid_membershipjoin_schema",
+            [{"field": [], "type": "model_type"}],
         ),
     ],
 )
