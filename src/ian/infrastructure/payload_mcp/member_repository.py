@@ -72,6 +72,10 @@ UPDATABLE_USER_FIELDS = {
 }
 
 
+def _compact_json(value: Any) -> str:
+    return json.dumps(value, separators=(",", ":"))
+
+
 class MemberRepositoryError(PayloadMcpError):
     """Base error for the remote Member repository."""
 
@@ -151,7 +155,7 @@ class PayloadMcpMemberRepository:
     async def _find_user_documents(
         self,
         *,
-        where: dict[str, Any] | None,
+        where: dict[str, Any] | None = None,
         limit: int,
         page: int = 1,
         with_memberships: bool = False,
@@ -162,22 +166,12 @@ class PayloadMcpMemberRepository:
             "depth": 1 if with_memberships else 0,
             "limit": limit,
             "page": page,
-            "select": json.dumps(select, separators=(",", ":")),
+            "select": _compact_json(select),
         }
         if where is not None:
-            arguments["where"] = json.dumps(where, separators=(",", ":"))
+            arguments["where"] = _compact_json(where)
 
         return await self._call_documents("findUsers", arguments)
-
-    async def _find_users(
-        self,
-        *,
-        where: dict[str, Any] | None = None,
-        limit: int = 2,
-        page: int = 1,
-    ) -> list[User]:
-        documents = await self._find_user_documents(where=where, limit=limit, page=page)
-        return self._parse_documents(User, documents, operation="findUsers")
 
     async def list_memberships(self, user_id: int | None = None) -> list[Membership]:
         page = 1
@@ -189,13 +183,10 @@ class PayloadMcpMemberRepository:
                 "depth": 0,
                 "limit": limit,
                 "page": page,
-                "select": json.dumps(MEMBERSHIP_SELECT, separators=(",", ":")),
+                "select": _compact_json(MEMBERSHIP_SELECT),
             }
             if user_id is not None:
-                arguments["where"] = json.dumps(
-                    {"user": {"equals": user_id}},
-                    separators=(",", ":"),
-                )
+                arguments["where"] = _compact_json({"user": {"equals": user_id}})
 
             documents = await self._call_documents("findMemberships", arguments)
             memberships = self._parse_documents(
@@ -261,7 +252,8 @@ class PayloadMcpMemberRepository:
         users: list[User] = []
 
         while True:
-            batch = await self._find_users(limit=limit, page=page)
+            documents = await self._find_user_documents(limit=limit, page=page)
+            batch = self._parse_documents(User, documents, operation="findUsers")
             users.extend(batch)
 
             if len(batch) < limit:
@@ -294,7 +286,7 @@ class PayloadMcpMemberRepository:
         arguments: dict[str, Any] = {
             "id": user_id,
             "depth": 0,
-            "select": json.dumps(USER_SELECT, separators=(",", ":")),
+            "select": _compact_json(USER_SELECT),
             **fields,
         }
 
