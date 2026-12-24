@@ -27,7 +27,6 @@ from ian.domain.members import (
     MemberDataError,
     MemberTier,
     Membership,
-    MembershipIntegrityError,
     Platform,
     User,
     normalize_email,
@@ -139,13 +138,16 @@ def test_end_at_null_is_unbounded_and_end_at_is_inclusive():
     assert membership(end_at=NOW).is_active(NOW)
 
 
-def test_multiple_active_memberships_fail_closed():
+def test_overlapping_active_memberships_use_the_latest_to_start():
     member = user(
-        memberships=[membership(membership_id=1), membership(membership_id=2)]
+        memberships=[
+            membership(membership_id=1, tier=3, start_at=NOW - timedelta(days=9)),
+            membership(membership_id=2, tier=1),
+            membership(membership_id=3, tier=2, end_at=NOW - timedelta(seconds=1)),
+        ]
     )
 
-    with pytest.raises(MembershipIntegrityError):
-        member.effective_tier(NOW)
+    assert int(member.effective_tier(NOW)) == 1
 
 
 def test_user_normalizes_subscribe_and_exposes_platform():

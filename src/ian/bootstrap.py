@@ -124,7 +124,9 @@ def build_application(
             config.DISCORD_LOG_CHANNEL_ID_INT,
         )
 
-    members = MemberService(PayloadMcpMemberRepository(caller), metrics)
+    members = MemberService(
+        PayloadMcpMemberRepository(caller), metrics, operational_notifier
+    )
     events = EventService(PayloadMcpEventRepository(caller))
     rag = RagService(rag_adapter, metrics)
 

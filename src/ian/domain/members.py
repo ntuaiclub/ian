@@ -37,10 +37,6 @@ class MemberDataError(ValueError):
     """Raised when MCP member data violates the domain contract."""
 
 
-class MembershipIntegrityError(MemberDataError):
-    """Raised when a user has ambiguous active memberships."""
-
-
 class Platform(StrEnum):
     DISCORD = "discord"
     FB = "fb"
@@ -150,14 +146,16 @@ class User(BaseModel):
         return normalize_subscribe(value)
 
     def active_membership(self, now: datetime | None = None) -> Membership | None:
-        active = [
-            membership for membership in self.memberships if membership.is_active(now)
-        ]
-        if len(active) > 1:
-            raise MembershipIntegrityError(
-                f"user {self.id} has multiple active memberships"
-            )
-        return active[0] if active else None
+        """Return the active membership that started last; overlaps are a data error."""
+        return max(
+            (
+                membership
+                for membership in self.memberships
+                if membership.is_active(now)
+            ),
+            key=lambda membership: (membership.start_at, membership.id),
+            default=None,
+        )
 
     def effective_tier(self, now: datetime | None = None) -> MemberTier:
         membership = self.active_membership(now)

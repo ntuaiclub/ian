@@ -69,14 +69,57 @@ class ReminderRecipient:
     tier: MemberTier
 
 
+class OperationalLog(Protocol):
+    async def send_log(self, message: str) -> None: ...
+
+
 class MemberService:
     def __init__(
         self,
         repository: MemberRepository,
         metrics: ApplicationMetrics = NO_OP_METRICS,
+        operational_log: OperationalLog | None = None,
     ):
         self.repository = repository
         self.metrics = metrics
+        self.operational_log = operational_log
+        self._reported_overlaps: set[int] = set()
+
+    async def _report_overlapping_memberships(
+        self, user: User | None, now: datetime | None = None
+    ) -> None:
+        """Alert once per user per process; the latest-started membership is used."""
+        if user is None or user.id in self._reported_overlaps:
+            return
+
+        active = [
+            membership for membership in user.memberships if membership.is_active(now)
+        ]
+        if len(active) < 2:
+            return
+
+        self._reported_overlaps.add(user.id)
+        selected = user.active_membership(now)
+        assert selected is not None  # active has at least two entries
+        membership_ids = ", ".join(str(membership.id) for membership in active)
+
+        log_event(
+            "membership_overlap_detected",
+            "member_service",
+            level="warning",
+            status="degraded",
+            user_id=user.id,
+            active_count=len(active),
+            membership_ids=membership_ids,
+            selected_membership_id=selected.id,
+        )
+
+        if self.operational_log is not None:
+            await self.operational_log.send_log(
+                f"⚠️ 使用者 {user.id} 同時有 {len(active)} 筆有效會員資格"
+                f"（{membership_ids}），目前採用最晚開始的 {selected.id}"
+                "請到後台刪除其他筆"
+            )
 
     async def find_user_by_platform(
         self,
@@ -88,17 +131,23 @@ class MemberService:
         if not normalized_account_id:
             return None
 
-        return await self.repository.find_user_by_platform(
+        user = await self.repository.find_user_by_platform(
             parsed_platform,
             normalized_account_id,
         )
+
+        await self._report_overlapping_memberships(user)
+        return user
 
     async def find_user_by_email(self, email: str) -> User | None:
         normalized = normalize_email(email)
         if not normalized or "@" not in normalized:
             return None
 
-        return await self.repository.find_user_by_email(normalized)
+        user = await self.repository.find_user_by_email(normalized)
+
+        await self._report_overlapping_memberships(user)
+        return user
 
     async def get_member_tier(
         self,
@@ -253,6 +302,7 @@ class MemberService:
         recipients: list[ReminderRecipient] = []
         try:
             for user in await self.repository.list_users_with_memberships():
+                await self._report_overlapping_memberships(user, now)
                 tier = user.effective_tier(now)
                 if tier == MemberTier.NON_MEMBER:
                     continue
