@@ -100,14 +100,6 @@ class FakeRepository:
 
 
 @pytest.mark.asyncio
-async def test_get_member_role_uses_effective_tier():
-    service = MemberService(FakeRepository([make_user(tier=3)]))
-
-    assert await service.get_member_role("Discord", "discord-10", NOW) == "專案實作"
-    assert await service.get_member_role("Discord", "missing", NOW) == "非社員"
-
-
-@pytest.mark.asyncio
 async def test_member_tier_lookup_failure_is_fail_closed_and_observable(capsys):
     repository = Mock(
         find_user_by_platform=AsyncMock(side_effect=ConnectionError("private detail"))

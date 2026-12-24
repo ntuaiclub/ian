@@ -52,9 +52,9 @@ from ian.infrastructure.health import (
     PayloadMcpReadinessProbe,
     PlatformReadinessProbe,
     RagReadinessProbe,
-    build_platform_configuration,
 )
 from ian.infrastructure.metrics import build_application_metrics
+from ian.infrastructure.platform_configuration import build_platform_configuration
 
 
 @dataclass(frozen=True)
@@ -104,29 +104,25 @@ def build_application(
         rag_adapter = HybridRagAdapter()
     if chat_history_writer is None:
         chat_history_writer = JsonlChatHistoryWriter(config.CHAT_HISTORY_FILE)
+    if notification_sender is None:
+        notification_sender = PlatformNotificationSender(
+            DiscordHttpClient(config.DISCORD_BOT_TOKEN),
+            page_access_token=config.PAGE_ACCESS_TOKEN,
+            line_channel_access_token=config.LINE_CHANNEL_ACCESS_TOKEN,
+        )
+    if operational_notifier is None:
+        operational_notifier = DiscordOperationalNotifier(
+            DiscordHttpClient(config.DISCORD_BOT_TOKEN),
+            bot_token=config.DISCORD_BOT_TOKEN,
+            log_channel_id=config.DISCORD_LOG_CHANNEL_ID,
+        )
     if agent_adapter is None and local_chat:
         agent_adapter = LangGraphAgentAdapter(None, 0)
-
-    if (
-        notification_sender is None
-        or operational_notifier is None
-        or agent_adapter is None
-    ):
-        discord = DiscordHttpClient(config.DISCORD_BOT_TOKEN)
-        if notification_sender is None:
-            notification_sender = PlatformNotificationSender(
-                discord,
-                page_access_token=config.PAGE_ACCESS_TOKEN,
-                line_channel_access_token=config.LINE_CHANNEL_ACCESS_TOKEN,
-            )
-        if operational_notifier is None:
-            operational_notifier = DiscordOperationalNotifier(
-                discord,
-                bot_token=config.DISCORD_BOT_TOKEN,
-                log_channel_id=config.DISCORD_LOG_CHANNEL_ID,
-            )
-        if agent_adapter is None:
-            agent_adapter = LangGraphAgentAdapter(discord, config.DISCORD_LOG_CHANNEL_ID_INT)
+    elif agent_adapter is None:
+        agent_adapter = LangGraphAgentAdapter(
+            DiscordHttpClient(config.DISCORD_BOT_TOKEN),
+            config.DISCORD_LOG_CHANNEL_ID_INT,
+        )
 
     members = MemberService(PayloadMcpMemberRepository(caller), metrics)
     events = EventService(PayloadMcpEventRepository(caller))

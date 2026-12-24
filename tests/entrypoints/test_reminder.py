@@ -169,7 +169,6 @@ def test_run_once_maps_dry_run_result(monkeypatch, capsys):
 def test_run_once_logs_completed_delivery(monkeypatch):
     delivery = DeliveryReport(
         total_members=2,
-        total_recipients=2,
         discord_ok=1,
         line_fail=1,
     )

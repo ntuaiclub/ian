@@ -39,21 +39,22 @@ def call_with_rate_limit_retry(
     *,
     max_attempts: int = 3,
 ) -> Any:
-    for attempt in range(max_attempts):
+    for attempt in range(max_attempts - 1):
         response = call()
-        if response.status_code != 429 or attempt == max_attempts - 1:
+        if response.status_code != 429:
             return response
 
-        headers = getattr(response, "headers", {}) or {}
-        retry_after = headers.get("Retry-After")
-        try:
-            delay = float(retry_after) if retry_after is not None else 2**attempt
-        except (TypeError, ValueError):
-            delay = 2**attempt
+        time.sleep(_retry_delay(response, attempt))
 
-        time.sleep(max(delay, 0))
+    return call()
 
-    raise RuntimeError("unreachable retry loop")
+
+def _retry_delay(response: requests.Response, attempt: int) -> float:
+    """Honor Retry-After, defaulting to exponential backoff."""
+    try:
+        return max(float(response.headers["Retry-After"]), 0)
+    except (KeyError, ValueError):
+        return 2**attempt
 
 
 class PlatformNotificationSender:
@@ -123,76 +124,57 @@ class PlatformNotificationSender:
         if not self.page_access_token:
             return False
 
-        try:
-            response = call_with_rate_limit_retry(
-                lambda: requests.post(
-                    "https://graph.facebook.com/v18.0/me/messages",
-                    params={"access_token": self.page_access_token},
-                    json={"recipient": {"id": account_id}, "message": {"text": text}},
-                    timeout=10,
-                )
-            )
-            success = response.status_code in (200, 201)
-        except requests.RequestException as error:
-            log_event(
-                "facebook_message_delivery",
-                "notifications",
-                level="error",
-                platform="Facebook",
-                status="error",
-                account_id=account_id,
-                error=error,
-            )
-            return False
-
-        log_event(
+        return self._post_message(
             "facebook_message_delivery",
-            "notifications",
-            level="info" if success else "warning",
-            platform="Facebook",
-            status="success" if success else "failure",
-            account_id=account_id,
-            http_status=response.status_code,
+            "Facebook",
+            account_id,
+            "https://graph.facebook.com/v18.0/me/messages",
+            params={"access_token": self.page_access_token},
+            json={"recipient": {"id": account_id}, "message": {"text": text}},
         )
-        return success
 
     def send_line_message(self, account_id: str, text: str) -> bool:
         if not self.line_channel_access_token:
             return False
 
+        return self._post_message(
+            "line_message_delivery",
+            "LINE",
+            account_id,
+            "https://api.line.me/v2/bot/message/push",
+            headers={
+                "Authorization": f"Bearer {self.line_channel_access_token}",
+                "Content-Type": "application/json",
+            },
+            json={"to": account_id, "messages": [{"type": "text", "text": text}]},
+        )
+
+    @staticmethod
+    def _post_message(
+        event: str, platform: str, account_id: str, url: str, **request: Any,
+    ) -> bool:
         try:
             response = call_with_rate_limit_retry(
-                lambda: requests.post(
-                    "https://api.line.me/v2/bot/message/push",
-                    headers={
-                        "Authorization": f"Bearer {self.line_channel_access_token}",
-                        "Content-Type": "application/json",
-                    },
-                    json={
-                        "to": account_id,
-                        "messages": [{"type": "text", "text": text}],
-                    },
-                    timeout=10,
-                )
+                lambda: requests.post(url, timeout=10, **request)
             )
-            success = response.status_code in (200, 201)
         except requests.RequestException as error:
             log_event(
-                "line_message_delivery",
+                event,
                 "notifications",
                 level="error",
-                platform="LINE",
+                platform=platform,
                 status="error",
                 account_id=account_id,
                 error=error,
             )
             return False
 
+        success = response.status_code in (200, 201)
         log_event(
-            "line_message_delivery",
+            event,
             "notifications",
             level="info" if success else "warning",
-            platform="LINE",
+            platform=platform,
             status="success" if success else "failure",
             account_id=account_id,
             http_status=response.status_code,

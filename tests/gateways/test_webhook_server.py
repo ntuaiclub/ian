@@ -23,7 +23,7 @@ import json
 import pytest
 
 from ian.gateways import facebook_webhook, line_webhook, webhook_server
-from ian.infrastructure.health import PlatformConfiguration
+from ian.infrastructure.platform_configuration import PlatformConfiguration
 
 
 def test_webhook_post_delegates_facebook_messages(monkeypatch):

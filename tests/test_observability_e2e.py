@@ -50,11 +50,29 @@ from starlette.routing import Route
 from ian.application.agent import AgentService
 from ian.application.rag import RagSearchResult, RagService
 from ian.domain.time import TZ_TPE
-from ian.gateways import discord_bot, facebook_webhook, line_webhook, mcp_server
-from ian.infrastructure.agent import langgraph, logging, runtime, sessions, usage
+from ian.gateways import (
+    discord_bot,
+    facebook_api,
+    facebook_webhook,
+    line_api,
+    line_webhook,
+    mcp_instrumentation,
+    mcp_server,
+    mcp_tools,
+)
+from ian.infrastructure.agent import (
+    langgraph,
+    logging,
+    mcp_client,
+    runtime,
+    sessions,
+    usage,
+    workflow,
+)
 from ian.infrastructure.metrics import _METRIC_VIEWS, build_application_metrics
 from ian.infrastructure.notifications import discord
-from ian.utils.logging import hash_identifier, request_correlation_id
+from ian.utils.logging import request_correlation_id
+from ian.utils.redaction import hash_identifier
 
 
 pytestmark = pytest.mark.skipif(
@@ -152,17 +170,16 @@ def test_observability_collection_chain(monkeypatch, capsys):
     monkeypatch.setattr(runtime, "pending_requests", set())
     monkeypatch.setattr(runtime, "dispatcher_thread", None)
     monkeypatch.setattr(runtime, "dispatcher_future", None)
-    monkeypatch.setattr(runtime, "dispatcher_started", False)
     monkeypatch.setattr(runtime, "loop_agent", None)
-    monkeypatch.setattr(runtime, "GOOGLE_API_KEY", "e2e-not-a-real-key")
+    monkeypatch.setattr(workflow, "GOOGLE_API_KEY", "e2e-not-a-real-key")
     secret = "e2e-only-mcp-secret-not-for-production-159"
-    monkeypatch.setattr(runtime, "MCP_AUTH_SECRET", secret)
+    monkeypatch.setattr(mcp_client, "MCP_AUTH_SECRET", secret)
     monkeypatch.setattr(mcp_server, "MCP_AUTH_SECRET", secret)
     monkeypatch.setattr(sessions, "sessions", {})
     monkeypatch.setattr(usage, "usage_tracker", {})
 
     model = LocalModel()
-    monkeypatch.setattr(runtime, "ChatGoogleGenerativeAI", lambda **kwargs: model)
+    monkeypatch.setattr(workflow, "ChatGoogleGenerativeAI", lambda **kwargs: model)
     rag_adapter = Mock()
     rag_adapter.initialize.return_value = True
     rag_adapter.is_initialized.return_value = True
@@ -175,8 +192,8 @@ def test_observability_collection_chain(monkeypatch, capsys):
 
     rag_adapter.search = search
     rag = RagService(rag_adapter, metrics)
-    monkeypatch.setattr(mcp_server, "rag_service", rag)
-    monkeypatch.setattr(mcp_server, "metrics_service", metrics)
+    monkeypatch.setattr(mcp_tools, "rag_service", rag)
+    monkeypatch.setattr(mcp_instrumentation, "metrics_service", metrics)
     history = Mock()
     for gateway in (facebook_webhook, line_webhook, discord_bot):
         monkeypatch.setattr(gateway, "metrics_service", metrics)
@@ -187,9 +204,9 @@ def test_observability_collection_chain(monkeypatch, capsys):
         )
     monkeypatch.setattr(facebook_webhook, "get_fb_user_profile", lambda _: "E2E User")
     monkeypatch.setattr(facebook_webhook, "send_typing_indicator", AsyncMock())
-    monkeypatch.setattr(facebook_webhook, "PAGE_ACCESS_TOKEN", "e2e-not-a-real-token")
+    monkeypatch.setattr(facebook_api, "PAGE_ACCESS_TOKEN", "e2e-not-a-real-token")
     monkeypatch.setattr(line_webhook, "get_line_user_profile", lambda _: "E2E User")
-    monkeypatch.setattr(line_webhook, "LINE_CHANNEL_ACCESS_TOKEN", "e2e")
+    monkeypatch.setattr(line_api, "LINE_CHANNEL_ACCESS_TOKEN", "e2e")
     deliveries = []
     scenario = "success"
 
@@ -215,13 +232,13 @@ def test_observability_collection_chain(monkeypatch, capsys):
     try:
         with serve(stub) as stub_url, serve(mcp_server.create_mcp_app()) as mcp_url:
             monkeypatch.setattr(discord, "API_BASE_URL", stub_url + "/discord")
-            monkeypatch.setattr(runtime, "mcp_config", {
+            monkeypatch.setattr(mcp_client, "mcp_config", {
                 "Retriever": {"url": mcp_url + "/mcp", "transport": "streamable_http"},
             })
             adapter = langgraph.LangGraphAgentAdapter(discord.DiscordHttpClient("e2e"), 1)
             for gateway in (facebook_webhook, line_webhook, discord_bot):
                 monkeypatch.setattr(gateway, "agent_service", AgentService(adapter, metrics))
-            post = facebook_webhook.requests.post
+            post = facebook_api.requests.post
 
             def local_post(url, **kwargs):
                 if url.startswith("https://graph.facebook.com/"):
@@ -231,7 +248,7 @@ def test_observability_collection_chain(monkeypatch, capsys):
                 assert url.startswith(stub_url + "/discord/"), url
                 return post(url, **kwargs)
 
-            monkeypatch.setattr(facebook_webhook.requests, "post", local_post)
+            monkeypatch.setattr(facebook_api.requests, "post", local_post)
             def line_send(request, **_kwargs):
                 response = post(
                     stub_url + "/line",
@@ -240,8 +257,8 @@ def test_observability_collection_chain(monkeypatch, capsys):
                 )
                 response.raise_for_status()
 
-            monkeypatch.setattr(line_webhook.line_bot_api, "reply_message", line_send)
-            monkeypatch.setattr(line_webhook.line_bot_api, "push_message", line_send)
+            monkeypatch.setattr(line_api.line_bot_api, "reply_message", line_send)
+            monkeypatch.setattr(line_api.line_bot_api, "push_message", line_send)
 
             async def discord_send(text):
                 response = await asyncio.to_thread(
@@ -273,7 +290,7 @@ def test_observability_collection_chain(monkeypatch, capsys):
                             ))
                         elif platform == "line":
                             asyncio.run(line_webhook.process_line_message_task(
-                                mid, account, question, account, "1on1",
+                                mid, account, question, account,
                             ))
                         else:
                             interaction = SimpleNamespace(

@@ -62,103 +62,117 @@ async def resolve_identity(members: MemberService, identity: ChatIdentity) -> Us
     return user
 
 
-async def chat_loop(
-    agent: AgentService,
-    members: MemberService,
-    identity: ChatIdentity,
-    timeout: float,
-) -> None:
-    run_id = uuid4().hex
+def _read_question(identity: ChatIdentity) -> str | None:
+    """Return the trimmed input, or None at end of input."""
+    # asyncio's cancellation handler cannot interrupt blocking input().
+    previous_handler = signal.signal(signal.SIGINT, signal.default_int_handler)
+    try:
+        return input(f"{identity.value} > ").strip()
+    except EOFError:
+        typer.echo()
+        return None
+    finally:
+        signal.signal(signal.SIGINT, previous_handler)
 
-    def session_id() -> str:
-        return f"local:{run_id}:{identity.value}"
 
-    async def lookup(selected: ChatIdentity) -> User | None:
+def _parse_identity_command(command: str) -> ChatIdentity | None:
+    match command.split():
+        case ["/identity", name] if name in {identity.value for identity in ChatIdentity}:
+            return ChatIdentity(name)
+        case _:
+            return None
+
+
+class LocalChat:
+    """One terminal conversation using a switchable test identity."""
+
+    def __init__(
+        self,
+        agent: AgentService,
+        members: MemberService,
+        identity: ChatIdentity,
+        timeout: float,
+    ):
+        self.agent = agent
+        self.members = members
+        self.identity = identity
+        self.timeout = timeout
+        self._run_id = uuid4().hex
+
+    @property
+    def _session_id(self) -> str:
+        return f"local:{self._run_id}:{self.identity.value}"
+
+    async def run(self) -> None:
+        await self._lookup(self.identity)
+        await self.agent.startup()
+
+        typer.echo("Local chat: /identity visitor|member|staff, /clear, /exit")
+        typer.echo("WARNING: tools use configured services; writes and notifications are real.")
+
         try:
-            return await asyncio.wait_for(resolve_identity(members, selected), timeout)
+            while (question := _read_question(self.identity)) not in (None, "/exit"):
+                await self._handle_input(question)
+        finally:
+            await self.agent.clear(self._session_id)
+
+    async def _handle_input(self, question: str) -> None:
+        if not question:
+            return
+        if question == "/clear":
+            await self.agent.clear(self._session_id)
+            typer.echo("Conversation cleared; daily usage is unchanged.")
+        elif question.startswith("/identity"):
+            await self._switch_identity(question)
+        elif question.startswith("/"):
+            typer.echo("Unknown command. Use /identity, /clear, or /exit.", err=True)
+        else:
+            await self._ask(question)
+
+    async def _lookup(self, identity: ChatIdentity) -> User | None:
+        try:
+            return await asyncio.wait_for(
+                resolve_identity(self.members, identity), self.timeout
+            )
         except MemberDataError as error:
             raise LocalChatError("Test identity has invalid membership data.") from error
 
-    await lookup(identity)
-    await agent.startup()
+    async def _switch_identity(self, command: str) -> None:
+        selected = _parse_identity_command(command)
+        if selected is None:
+            typer.echo("Use /identity visitor|member|staff.", err=True)
+            return
 
-    typer.echo("Local chat: /identity visitor|member|staff, /clear, /exit")
-    typer.echo("WARNING: tools use configured services; writes and notifications are real.")
+        try:
+            await self._lookup(selected)
+        except LocalChatError as error:
+            typer.echo(str(error), err=True)
+            return
 
-    try:
-        while True:
-            try:
-                # asyncio's cancellation handler cannot interrupt blocking input().
-                previous_handler = signal.signal(signal.SIGINT, signal.default_int_handler)
-                try:
-                    question = input(f"{identity.value} > ").strip()
-                finally:
-                    signal.signal(signal.SIGINT, previous_handler)
-            except EOFError:
-                typer.echo()
-                return
+        await self.agent.clear(self._session_id)
+        self.identity = selected
+        typer.echo(f"Identity: {selected.value}. Conversation cleared.")
 
-            if not question:
-                continue
+    async def _ask(self, question: str) -> None:
+        user = await self._lookup(self.identity)
+        request = AgentRequest(
+            session_id=self._session_id,
+            user_name=user.name if user else "Local Visitor",
+            question=question,
+            user_role=user.member_role() if user else MemberTier.NON_MEMBER.label,
+            timestamp=time.time(),
+            channel_id="local-chat",
+            platform=Platform.DISCORD.value,
+            source_platform="local",
+            account_id=self.identity.account_id,
+            member=user,
+        )
+        result = await asyncio.wait_for(self.agent.handle(request), self.timeout)
 
-            if question == "/exit":
-                return
-
-            if question == "/clear":
-                await agent.clear(session_id())
-                typer.echo("Conversation cleared; daily usage is unchanged.")
-                continue
-
-            if question.startswith("/identity"):
-                parts = question.split()
-                try:
-                    if len(parts) != 2 or parts[0] != "/identity":
-                        raise ValueError
-                    selected = ChatIdentity(parts[1])
-                except ValueError:
-                    typer.echo("Use /identity visitor|member|staff.", err=True)
-                    continue
-
-                try:
-                    await lookup(selected)
-                except LocalChatError as error:
-                    typer.echo(str(error), err=True)
-                    continue
-
-                await agent.clear(session_id())
-                identity = selected
-                typer.echo(f"Identity: {identity.value}. Conversation cleared.")
-                continue
-
-            if question.startswith("/"):
-                typer.echo("Unknown command. Use /identity, /clear, or /exit.", err=True)
-                continue
-
-            user = await lookup(identity)
-            result = await asyncio.wait_for(
-                agent.handle(
-                    AgentRequest(
-                        session_id=session_id(),
-                        user_name=user.name if user else "Local Visitor",
-                        question=question,
-                        user_role=user.member_role() if user else MemberTier.NON_MEMBER.label,
-                        timestamp=time.time(),
-                        channel_id="local-chat",
-                        platform=Platform.DISCORD.value,
-                        source_platform="local",
-                        account_id=identity.account_id,
-                        member=user,
-                    )
-                ),
-                timeout,
-            )
-
-            if result.should_reply:
-                typer.echo(f"Ian > {result.text}")
-            else:
-                typer.echo(f"Ian > {result.reaction_emoji or '[no response]'}")
-    finally:
-        await agent.clear(session_id())
+        if result.should_reply:
+            typer.echo(f"Ian > {result.text}")
+        else:
+            typer.echo(f"Ian > {result.reaction_emoji or '[no response]'}")
 
 
 def run_local_chat(identity: ChatIdentity, timeout: float) -> None:
@@ -167,7 +181,9 @@ def run_local_chat(identity: ChatIdentity, timeout: float) -> None:
     try:
         application = build_application(local_chat=True)
         try:
-            asyncio.run(chat_loop(application.agent, application.members, identity, timeout))
+            asyncio.run(
+                LocalChat(application.agent, application.members, identity, timeout).run()
+            )
         finally:
             application.agent.close()
     except KeyboardInterrupt:

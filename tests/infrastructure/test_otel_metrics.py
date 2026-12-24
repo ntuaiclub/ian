@@ -19,7 +19,7 @@
 #
 
 import pytest
-from ian.application.metrics import GatewayRequest
+from ian.application.gateway_request import GatewayRequest
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import (
     InMemoryMetricReader,
@@ -87,12 +87,12 @@ def test_in_flight_and_end_to_end_latency_are_measured_before_and_after_delivery
         )
 
     try:
-        monkeypatch.setattr("ian.application.metrics.time.monotonic", lambda: 10)
+        monkeypatch.setattr("ian.application.gateway_request.time.monotonic", lambda: 10)
         request = GatewayRequest(metrics, "line")
         active = metric("ian.gateway.requests.in_flight")
         assert not active.data.is_monotonic
         assert active.data.data_points[0].value == 1
-        monkeypatch.setattr("ian.application.metrics.time.monotonic", lambda: 12)
+        monkeypatch.setattr("ian.application.gateway_request.time.monotonic", lambda: 12)
         request.finish("success")
 
         assert metric("ian.gateway.requests.in_flight").data.data_points[0].value == 0

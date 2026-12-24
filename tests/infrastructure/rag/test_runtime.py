@@ -25,25 +25,15 @@ from unittest.mock import Mock
 import pytest
 from langchain_core.documents import Document
 
-import ian.infrastructure.rag.runtime as rag
-
-
-@pytest.fixture(autouse=True)
-def reset_rag_helper_state(monkeypatch):
-    rag.load_jsonl_data.cache_clear()
-    rag.load_markdown_data.cache_clear()
-    monkeypatch.setattr(rag, "bm25_system", None)
-    monkeypatch.setattr(rag, "bm25_corpus", [])
-    monkeypatch.setattr(rag, "bm25_docs", [])
-    yield
-    getattr(rag.load_jsonl_data, "cache_clear", lambda: None)()
-    getattr(rag.load_markdown_data, "cache_clear", lambda: None)()
+from ian.infrastructure.rag import bm25, documents as rag_documents, runtime as rag
+from ian.infrastructure.rag import sources, vector_store
+from ian.infrastructure.rag.ranking import merge_results
 
 
 def test_simple_bm25_scores_matching_document_higher():
-    bm25 = rag.SimpleBM25([["ai", "course"], ["member", "fee"]])
+    index = bm25.SimpleBM25([["ai", "course"], ["member", "fee"]])
 
-    scores = bm25.get_scores(["ai"])
+    scores = index.get_scores(["ai"])
 
     assert scores[0] > scores[1]
 
@@ -56,7 +46,7 @@ def test_load_jsonl_data_reads_valid_nonempty_lines(tmp_path):
         encoding="utf-8",
     )
 
-    assert rag.load_jsonl_data(str(source)) == [
+    assert sources.load_jsonl_data(source) == [
         {"type": "faq", "id": "faq-1"},
         {"type": "paragraph", "id": "paragraph-1"},
     ]
@@ -76,7 +66,14 @@ def test_load_jsonl_data_returns_empty_for_unreadable_sources(
     if content is not None:
         source.write_text(content, encoding="utf-8")
 
-    assert rag.load_jsonl_data(str(source)) == []
+    assert sources.load_jsonl_data(source) == []
+
+
+def test_load_jsonl_data_keeps_records_before_a_malformed_line(tmp_path):
+    source = tmp_path / "source.jsonl"
+    source.write_text('{"id": "valid"}\nnot-json\n{"id": "later"}\n', encoding="utf-8")
+
+    assert sources.load_jsonl_data(source) == [{"id": "valid"}]
 
 
 @pytest.mark.parametrize(
@@ -93,7 +90,7 @@ def test_load_markdown_data_handles_valid_and_missing_files(
     if content is not None:
         source.write_text(content, encoding="utf-8")
 
-    assert rag.load_markdown_data(str(source)) == expected
+    assert sources.load_markdown_data(source) == expected
 
 
 @pytest.mark.parametrize(
@@ -182,9 +179,9 @@ def test_load_markdown_data_handles_valid_and_missing_files(
 def test_create_enhanced_documents_maps_jsonl_types(
     monkeypatch, item, expected_type, expected_parts
 ):
-    monkeypatch.setattr(rag, "extract_keywords", lambda _text: ["keyword"])
+    monkeypatch.setattr(rag_documents, "extract_keywords", lambda _text: ["keyword"])
 
-    documents = rag.create_enhanced_documents([item], "")
+    documents = rag_documents.create_enhanced_documents([item], "")
 
     assert len(documents) == 1
     assert documents[0].metadata["type"] == expected_type
@@ -193,9 +190,9 @@ def test_create_enhanced_documents_maps_jsonl_types(
 
 
 def test_create_enhanced_documents_maps_markdown_sections(monkeypatch):
-    monkeypatch.setattr(rag, "extract_keywords", lambda _text: ["keyword"])
+    monkeypatch.setattr(rag_documents, "extract_keywords", lambda _text: ["keyword"])
 
-    documents = rag.create_enhanced_documents(
+    documents = rag_documents.create_enhanced_documents(
         [], "# Introduction\nWelcome\n## Events\nWeekly talks"
     )
 
@@ -219,18 +216,10 @@ def test_build_bm25_index_and_search_rank_matching_documents(monkeypatch):
         _document("membership", "member fee payment"),
         _document("community", "club community"),
     ]
-    monkeypatch.setattr(rag, "documents", source_documents)
-    monkeypatch.setattr(rag.jieba, "cut", lambda text: text.split())
+    monkeypatch.setattr(bm25.jieba, "cut", lambda text: text.split())
 
-    rag.build_bm25_index()
-    results = rag.bm25_search("member fee", top_k=2)
+    results = bm25.BM25Index(source_documents).search("member fee", top_k=2)
 
-    assert rag.bm25_docs == source_documents
-    assert rag.bm25_corpus == [
-        ["ai", "course", "workshop"],
-        ["member", "fee", "payment"],
-        ["club", "community"],
-    ]
     assert results[0][0].metadata["id"] == "membership"
     assert results[0][1] > results[1][1]
     assert len(results) == 2
@@ -238,38 +227,28 @@ def test_build_bm25_index_and_search_rank_matching_documents(monkeypatch):
 
 @pytest.mark.parametrize("query", ["", "a"])
 def test_bm25_search_returns_empty_without_searchable_query(monkeypatch, query):
-    monkeypatch.setattr(rag, "bm25_system", rag.SimpleBM25([["course"]]))
-    monkeypatch.setattr(rag, "bm25_docs", [_document("course", "course")])
-    monkeypatch.setattr(rag.jieba, "cut", lambda text: text.split())
+    monkeypatch.setattr(bm25.jieba, "cut", lambda text: text.split())
 
-    assert rag.bm25_search(query) == []
+    assert bm25.BM25Index([_document("course", "course")]).search(query) == []
 
 
-def test_hybrid_search_combines_and_ranks_bm25_and_semantic_results(monkeypatch):
+def test_tokenize_drops_whitespace_and_single_characters(monkeypatch):
+    monkeypatch.setattr(bm25.jieba, "cut", lambda _text: ["社費", " ", "a", " ai "])
+
+    assert bm25.tokenize("unused") == ["社費", "ai"]
+
+
+def test_merge_results_combines_and_ranks_bm25_and_semantic_results():
     bm25_first = _document("bm25-first", "keyword match")
     semantic_first = _document("semantic-first", "meaning match")
     shared = _document("shared", "both match")
 
-    monkeypatch.setattr(
-        rag,
-        "bm25_search",
-        lambda query, top_k: [
-            (bm25_first, 10.0),
-            (shared, 5.0),
-            (semantic_first, 0.0),
-        ],
+    results = merge_results(
+        [(bm25_first, 10.0), (shared, 5.0), (semantic_first, 0.0)],
+        [(semantic_first, 0.0), (shared, 0.5), (bm25_first, 1.0)],
+        top_k=2,
+        alpha=0.25,
     )
-    monkeypatch.setattr(
-        rag,
-        "semantic_search",
-        lambda query, top_k: [
-            (semantic_first, 0.0),
-            (shared, 0.5),
-            (bm25_first, 1.0),
-        ],
-    )
-
-    results = rag.hybrid_search("query", top_k=2, alpha=0.25)
 
     assert [document.metadata["id"] for document, _score, _methods in results] == [
         "semantic-first",
@@ -277,6 +256,22 @@ def test_hybrid_search_combines_and_ranks_bm25_and_semantic_results(monkeypatch)
     ]
     assert all(methods == "BM25+Semantic" for _document, _score, methods in results)
     assert results[0][1] > results[1][1]
+
+
+def test_merge_results_labels_documents_found_by_one_method():
+    keyword, semantic = _document("keyword", "keyword"), _document("semantic", "semantic")
+
+    results = merge_results([(keyword, 3.0)], [(semantic, 0.2)], top_k=5, alpha=0.6)
+
+    assert results == [(keyword, 0.3, "BM25"), (semantic, 0.2, "Semantic")]
+
+
+def test_hybrid_search_returns_empty_before_initialization(monkeypatch):
+    monkeypatch.setattr(rag, "vector_store", None)
+    monkeypatch.setattr(rag, "bm25_index", None)
+
+    assert rag.is_initialized() is False
+    assert rag.hybrid_search("query") == []
 
 
 @pytest.mark.parametrize(
@@ -298,39 +293,63 @@ def test_compute_source_hash_uses_existing_files_only(
     if markdown_content is not None:
         markdown_path.write_bytes(markdown_content)
 
-    result = rag._compute_source_hash(str(jsonl_path), str(markdown_path))
+    result = sources.compute_source_hash(jsonl_path, markdown_path)
 
     expected_content = (jsonl_content or b"") + (markdown_content or b"")
     assert result == hashlib.md5(expected_content).hexdigest()
 
 
-def _stub_rag_initialization(monkeypatch):
-    monkeypatch.setattr(rag.jieba, "initialize", lambda: None)
-    monkeypatch.setattr(rag, "HuggingFaceEmbeddings", lambda **_kwargs: object())
-    monkeypatch.setattr(rag, "_compute_source_hash", lambda *_args: "source-hash")
-    monkeypatch.setattr(rag, "_get_saved_hash", lambda: "source-hash")
-    monkeypatch.setattr(rag.os.path, "exists", lambda _path: True)
+def _stub_rag_initialization(monkeypatch, tmp_path, documents):
+    """Stub models and FAISS while keeping the real cache-selection flow."""
+    monkeypatch.setattr(rag, "vector_store", None)
+    monkeypatch.setattr(rag, "bm25_index", None)
+    monkeypatch.setattr(rag, "JSONL_SOURCE", tmp_path / "source.jsonl")
+    monkeypatch.setattr(rag, "MARKDOWN_SOURCE", tmp_path / "source.md")
     monkeypatch.setattr(rag, "load_jsonl_data", lambda _path: [])
     monkeypatch.setattr(rag, "load_markdown_data", lambda _path: "")
-    monkeypatch.setattr(
-        rag,
-        "create_enhanced_documents",
-        lambda *_args: [_document("cached", "cached document")],
+    monkeypatch.setattr(rag, "create_enhanced_documents", lambda *_args: documents)
+    monkeypatch.setattr(rag, "move_store_to_gpu", lambda _store: None)
+    monkeypatch.setattr(rag.jieba, "initialize", lambda: None)
+    monkeypatch.setattr(rag, "HuggingFaceEmbeddings", lambda **_kwargs: object())
+    monkeypatch.setattr(vector_store, "CACHE_DIR", tmp_path)
+    monkeypatch.setattr(vector_store, "FAISS_INDEX_DIR", tmp_path / "faiss_index")
+    monkeypatch.setattr(vector_store, "FAISS_HASH_FILE", tmp_path / "hash.txt")
+
+    built = Mock()
+    monkeypatch.setattr(vector_store.FAISS, "load_local", Mock(return_value=built))
+    monkeypatch.setattr(vector_store.FAISS, "from_documents", Mock(return_value=built))
+    return built
+
+
+def test_initialize_rag_system_rebuilds_then_reuses_cache(monkeypatch, tmp_path, capsys):
+    store = _stub_rag_initialization(
+        monkeypatch, tmp_path, [_document("cached", "cached document")]
     )
-    monkeypatch.setattr(rag, "build_bm25_index", lambda: None)
-    monkeypatch.setattr(rag, "_try_move_faiss_to_gpu", lambda: False)
+
+    for expected_source in ("rebuilt", "cache"):
+        assert rag.initialize_rag_system() is True
+        assert rag.is_initialized()
+        assert rag.vector_store is store
+
+        entries = [json.loads(line) for line in capsys.readouterr().err.splitlines()]
+        assert entries[0]["event"] == "job_started"
+        assert entries[-1]["event"] == "job_completed"
+        assert entries[-1]["source"] == expected_source
+        assert entries[-1]["document_count"] == 1
+
+    store.save_local.assert_called_once()
+    vector_store.FAISS.from_documents.assert_called_once()
 
 
-def test_initialize_rag_system_logs_cache_success(monkeypatch, capsys):
-    _stub_rag_initialization(monkeypatch)
-    monkeypatch.setattr(rag, "_try_load_faiss_index", lambda: True)
+def test_initialize_rag_system_fails_without_documents(monkeypatch, tmp_path, capsys):
+    _stub_rag_initialization(monkeypatch, tmp_path, [])
 
-    assert rag.initialize_rag_system() is True
+    assert rag.initialize_rag_system() is False
+    assert not rag.is_initialized()
 
     entries = [json.loads(line) for line in capsys.readouterr().err.splitlines()]
-    assert [entry["event"] for entry in entries] == ["job_started", "job_completed"]
-    assert entries[-1]["source"] == "cache"
-    assert entries[-1]["document_count"] == 1
+    assert entries[-1]["event"] == "job_failed"
+    assert entries[-1]["reason"] == "no_documents"
 
 
 @pytest.mark.parametrize("stage", ["tokenizer", "embedding_model"])

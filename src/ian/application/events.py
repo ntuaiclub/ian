@@ -44,10 +44,6 @@ class EventService:
     def can_access(event: Event, viewer_tier: int) -> bool:
         return viewer_tier >= event.required_tier
 
-    async def get_event(self, event_id: int, viewer_tier: int) -> Event | None:
-        event = await self.repository.find_by_id(event_id)
-        return event if event and self.can_access(event, viewer_tier) else None
-
     async def get_published_event_for_staff(self, event_id: int) -> Event | None:
         return await self.repository.find_by_id(event_id)
 

@@ -21,17 +21,24 @@
 import asyncio
 import threading
 import time
+from typing import Any
 from uuid import uuid4
 
-import requests
-
-from ian.application.metrics import GatewayRequest
+from ian.application.agent import AgentResult
+from ian.application.gateway_request import GatewayRequest
 from ian.bootstrap import get_application
-from ian.config import PAGE_ACCESS_TOKEN
 from ian.domain.members import Platform
-from ian.utils.logging import elapsed_ms, hash_identifier, log_event
+from ian.gateways.background import run_in_background
+from ian.gateways.facebook_api import (
+    get_fb_user_profile,
+    send_message,
+    send_reaction,
+    send_typing_indicator,
+)
+from ian.utils.logging import elapsed_ms, log_event
+from ian.utils.redaction import hash_identifier
 
-PROCESSED_MESSAGES = {}
+PROCESSED_MESSAGES: dict[str, float] = {}
 PROCESSED_MESSAGES_LOCK = threading.Lock()
 CACHE_EXPIRATION_SECONDS = 600
 
@@ -42,7 +49,7 @@ member_service = application.members
 metrics_service = application.metrics
 
 
-def cleanup_processed_messages():
+def cleanup_processed_messages() -> None:
     with PROCESSED_MESSAGES_LOCK:
         current_time = time.time()
         expired_mids = [
@@ -55,155 +62,14 @@ def cleanup_processed_messages():
             del PROCESSED_MESSAGES[mid]
 
 
-async def send_typing_indicator(recipient_id, action="typing_on", correlation_id=None):
-    url = (
-        f"https://graph.facebook.com/v18.0/me/messages?access_token={PAGE_ACCESS_TOKEN}"
-    )
-    data = {"recipient": {"id": recipient_id}, "sender_action": action}
-    headers = {"Content-Type": "application/json"}
-    try:
-        response = await asyncio.to_thread(
-            requests.post,
-            url,
-            headers=headers,
-            json=data,
-            timeout=3,
-        )
-        if response.status_code != 200:
-            log_event(
-                "external_send_failure",
-                "facebook_webhook",
-                level="warning",
-                platform="Facebook",
-                status="failure",
-                correlation_id=correlation_id,
-                recipient_id=recipient_id,
-                operation="typing_indicator",
-                http_status=response.status_code,
-            )
-    except requests.exceptions.RequestException as e:
-        log_event(
-            "external_send_failure",
-            "facebook_webhook",
-            level="error",
-            platform="Facebook",
-            status="error",
-            correlation_id=correlation_id,
-            recipient_id=recipient_id,
-            operation="typing_indicator",
-            error=e,
-        )
-
-
-def get_fb_user_profile(sender_id):
-    url = f"https://graph.facebook.com/v18.0/{sender_id}"
-    params = {
-        "fields": "first_name,last_name,profile_pic",
-        "access_token": PAGE_ACCESS_TOKEN,
-    }
-    try:
-        response = requests.get(url, params=params, timeout=5)
-        if response.status_code == 200:
-            profile = response.json()
-            full_name = f"{profile.get('first_name', '')} {profile.get('last_name', '')}".strip()
-            return full_name
-        else:
-            log_event(
-                "external_send_failure",
-                "facebook_webhook",
-                level="warning",
-                platform="Facebook",
-                status="failure",
-                sender_id=sender_id,
-                operation="get_user_profile",
-                http_status=response.status_code,
-            )
-            return None
-    except requests.exceptions.RequestException as e:
-        log_event(
-            "external_send_failure",
-            "facebook_webhook",
-            level="error",
-            platform="Facebook",
-            status="error",
-            sender_id=sender_id,
-            operation="get_user_profile",
-            error=e,
-        )
-        return None
-
-
-def _deliver(payload, *, failure_fields, success_fields) -> bool:
-    # Callers keep operation-specific log fields separate from the private payload.
-    url = (
-        f"https://graph.facebook.com/v18.0/me/messages?access_token={PAGE_ACCESS_TOKEN}"
-    )
-    headers = {"Content-Type": "application/json"}
-    try:
-        response = requests.post(url, headers=headers, json=payload, timeout=10)
-        if response.status_code != 200:
-            log_event(
-                "external_send_failure",
-                "facebook_webhook",
-                level="warning",
-                platform="Facebook",
-                status="failure",
-                http_status=response.status_code,
-                **failure_fields,
-            )
+def _claim_message(mid: str) -> bool:
+    """Return whether this is the first delivery of a message."""
+    with PROCESSED_MESSAGES_LOCK:
+        if mid in PROCESSED_MESSAGES:
             return False
-        else:
-            log_event(
-                "reply_sent",
-                "facebook_webhook",
-                platform="Facebook",
-                status="success",
-                **success_fields,
-            )
-            return True
-    except requests.exceptions.RequestException as e:
-        log_event(
-            "external_send_failure",
-            "facebook_webhook",
-            level="error",
-            platform="Facebook",
-            status="error",
-            error=e,
-            **failure_fields,
-        )
-        return False
 
-
-def send_message(recipient_id, text, correlation_id=None) -> bool:
-    payload = {"recipient": {"id": recipient_id}, "message": {"text": text}}
-    fields = {"correlation_id": correlation_id, "recipient_id": recipient_id}
-    return _deliver(
-        payload,
-        failure_fields={**fields, "operation": "send_message"},
-        success_fields=fields,
-    )
-
-
-def send_reaction(recipient_id, mid, emoji, correlation_id=None) -> bool:
-    """Send a reaction emoji to a specific message via FB Graph API."""
-    payload = {
-        "recipient": {"id": recipient_id},
-        "sender_action": "react",
-        "payload": {
-            "message_id": mid,
-            "reaction": emoji,
-        },
-    }
-    fields = {
-        "correlation_id": correlation_id,
-        "recipient_id": recipient_id,
-        "message_id": mid,
-    }
-    return _deliver(
-        payload,
-        failure_fields={**fields, "operation": "send_reaction"},
-        success_fields={**fields, "reply_type": "reaction"},
-    )
+        PROCESSED_MESSAGES[mid] = time.time()
+        return True
 
 
 async def process_message_task(
@@ -261,44 +127,22 @@ async def process_message_task(
                 reason="agent_decision",
             )
 
-            if agent_result.reaction_emoji and mid:
-                delivered = await asyncio.to_thread(
-                    send_reaction,
-                    sender_id,
-                    mid,
-                    agent_result.reaction_emoji,
-                    correlation_id,
-                )
-                if not delivered:
-                    observation.finish("error")
-                    return
-
-            observation.finish(agent_result.outcome)
-            return
-
-        delivered = await asyncio.to_thread(
-            send_message,
-            sender_id,
-            agent_result.text,
-            correlation_id,
-        )
+        delivered = await _deliver_result(sender_id, mid, agent_result, correlation_id)
         if not delivered:
             observation.finish("error")
             return
 
-        observation.finish(
-            agent_result.outcome,
-            failure_stage="agent" if agent_result.reason == "error" else None,
-        )
+        observation.finish(agent_result.outcome, failure_stage=agent_result.failure_stage)
 
-        await asyncio.to_thread(
-            chat_history_service.record,
-            platform=Platform.FB,
-            sender_id=sender_id,
-            user_name=user_name,
-            user_message=user_message,
-            bot_response=agent_result.text,
-        )
+        if agent_result.should_reply:
+            await asyncio.to_thread(
+                chat_history_service.record,
+                platform=Platform.FB,
+                sender_id=sender_id,
+                user_name=user_name,
+                user_message=user_message,
+                bot_response=agent_result.text,
+            )
 
     except Exception as e:
         observation.finish("error")
@@ -324,59 +168,63 @@ async def process_message_task(
         observation.finish("error")
 
 
-def handle_facebook_messages(data):
+async def _deliver_result(
+    sender_id: str, mid: str | None, result: AgentResult, correlation_id: str,
+) -> bool:
+    """Send the reply or reaction; having nothing to send counts as delivered."""
+    if result.should_reply:
+        return await asyncio.to_thread(
+            send_message, sender_id, result.text, correlation_id
+        )
+    if result.reaction_emoji and mid:
+        return await asyncio.to_thread(
+            send_reaction, sender_id, mid, result.reaction_emoji, correlation_id
+        )
+    return True
+
+
+def handle_facebook_messages(data: dict[str, Any]) -> None:
     cleanup_processed_messages()
 
     for entry in data.get("entry", []):
         for messaging_event in entry.get("messaging", []):
-            message_obj = messaging_event.get("message")
+            _handle_messaging_event(messaging_event)
 
-            if (
-                message_obj
-                and message_obj.get("text")
-                and not message_obj.get("is_echo")
-            ):
-                mid = message_obj.get("mid")
-                if not mid:
-                    continue
 
-                with PROCESSED_MESSAGES_LOCK:
-                    if mid in PROCESSED_MESSAGES:
-                        GatewayRequest(metrics_service, "facebook").finish("ignored")
-                        log_event(
-                            "request_ignored",
-                            "facebook_webhook",
-                            platform="Facebook",
-                            status="duplicate",
-                            correlation_id=hash_identifier(mid),
-                            message_id=mid,
-                        )
-                        continue
+def _handle_messaging_event(messaging_event: dict[str, Any]) -> None:
+    """Process one new text message in the background; ignore other events."""
+    message = messaging_event.get("message") or {}
+    mid, user_message = message.get("mid"), message.get("text")
+    if not mid or not user_message or message.get("is_echo"):
+        return
 
-                    PROCESSED_MESSAGES[mid] = time.time()
+    if not _claim_message(mid):
+        GatewayRequest(metrics_service, "facebook").finish("ignored")
+        log_event(
+            "request_ignored",
+            "facebook_webhook",
+            platform="Facebook",
+            status="duplicate",
+            correlation_id=hash_identifier(mid),
+            message_id=mid,
+        )
+        return
 
-                sender_id = messaging_event["sender"]["id"]
-                user_message = message_obj["text"]
-                observation = GatewayRequest(metrics_service, "facebook")
-
-                log_event(
-                    "request_received",
-                    "facebook_webhook",
-                    platform="Facebook",
-                    status="accepted",
-                    correlation_id=hash_identifier(mid),
-                    sender_id=sender_id,
-                    message_id=mid,
-                    message_length=len(user_message),
-                )
-
-                coro = process_message_task(
-                    sender_id, user_message, mid=mid, observation=observation,
-                )
-                try:
-                    thread = threading.Thread(target=asyncio.run, args=(coro,))
-                    thread.start()
-                except BaseException:
-                    coro.close()
-                    observation.finish("error")
-                    raise
+    sender_id = messaging_event["sender"]["id"]
+    observation = GatewayRequest(metrics_service, "facebook")
+    log_event(
+        "request_received",
+        "facebook_webhook",
+        platform="Facebook",
+        status="accepted",
+        correlation_id=hash_identifier(mid),
+        sender_id=sender_id,
+        message_id=mid,
+        message_length=len(user_message),
+    )
+    run_in_background(
+        process_message_task(
+            sender_id, user_message, mid=mid, observation=observation,
+        ),
+        observation,
+    )

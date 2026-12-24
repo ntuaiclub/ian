@@ -193,5 +193,4 @@ async def test_skips_recipient_without_visible_events():
     assert result.delivery is not None
     assert result.recipient_count == 0
     assert result.delivery.total_members == 0
-    assert result.delivery.total_recipients == 0
     assert result.delivery.sent_count == 0

@@ -37,7 +37,6 @@ class OperationalNotifier(Protocol):
 @dataclass
 class DeliveryReport:
     total_members: int = 0
-    total_recipients: int = 0
     discord_ok: int = 0
     discord_fail: int = 0
     fb_ok: int = 0
@@ -49,7 +48,6 @@ class DeliveryReport:
     def for_recipients(cls, recipients: list[ReminderRecipient]) -> "DeliveryReport":
         return cls(
             total_members=len({recipient.user_id for recipient in recipients}),
-            total_recipients=len(recipients),
         )
 
     def record(self, recipient: ReminderRecipient, success: bool) -> None:

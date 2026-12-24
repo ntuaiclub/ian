@@ -58,14 +58,6 @@ class FakeRepository:
 
 
 @pytest.mark.asyncio
-async def test_get_event_hides_restricted_event_as_not_found():
-    service = EventService(FakeRepository([event(1, tier=2)]))
-
-    assert await service.get_event(1, viewer_tier=1) is None
-    assert (await service.get_event(1, viewer_tier=2)).id == 1
-
-
-@pytest.mark.asyncio
 async def test_list_events_on_date_uses_taipei_half_open_boundary_and_tier():
     repository = FakeRepository([event(1), event(2, tier=3)])
     service = EventService(repository)

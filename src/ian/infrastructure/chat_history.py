@@ -23,6 +23,7 @@ import json
 import threading
 from dataclasses import asdict
 from pathlib import Path
+from typing import BinaryIO
 
 from ian.application.chat_history import ChatHistoryEntry
 from ian.utils.logging import log_event
@@ -37,31 +38,13 @@ class JsonlChatHistoryWriter:
 
     def append(self, entry: ChatHistoryEntry) -> bool:
         try:
-            encoded_entry = (
-                json.dumps(
-                    asdict(entry),
-                    ensure_ascii=False,
-                    separators=(",", ":"),
-                    allow_nan=False,
-                ).encode("utf-8")
-                + b"\n"
+            record = json.dumps(
+                asdict(entry),
+                ensure_ascii=False,
+                separators=(",", ":"),
+                allow_nan=False,
             )
-
-            with self._lock:
-                self.path.parent.mkdir(parents=True, exist_ok=True)
-
-                with self.path.open("a+b") as history_file:
-                    fcntl.flock(history_file.fileno(), fcntl.LOCK_EX)
-
-                    history_file.seek(0, 2)
-                    if history_file.tell() > 0:
-                        history_file.seek(-1, 2)
-                        if history_file.read(1) not in {b"\n", b"\r"}:
-                            encoded_entry = b"\n" + encoded_entry
-
-                    history_file.write(encoded_entry)
-                    history_file.flush()
-
+            self._append_line(record.encode("utf-8"))
             return True
         except Exception as error:
             log_event(
@@ -73,3 +56,22 @@ class JsonlChatHistoryWriter:
                 error=error,
             )
             return False
+
+    def _append_line(self, line: bytes) -> None:
+        with self._lock:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+
+            with self.path.open("a+b") as history_file:
+                fcntl.flock(history_file.fileno(), fcntl.LOCK_EX)
+                separator = b"\n" if _has_partial_line(history_file) else b""
+                history_file.write(separator + line + b"\n")
+                history_file.flush()
+
+
+def _has_partial_line(history_file: BinaryIO) -> bool:
+    """Return whether an interrupted write left the last line unterminated."""
+    if history_file.seek(0, 2) == 0:
+        return False
+
+    history_file.seek(-1, 2)
+    return history_file.read(1) not in {b"\n", b"\r"}

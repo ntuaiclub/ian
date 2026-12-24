@@ -22,10 +22,11 @@ import threading
 import time
 from collections import Counter
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 from queue import Queue
 from uuid import uuid4
 
+from ian.domain.time import TZ_TPE
 from ian.infrastructure.notifications.discord import DiscordHttpClient
 from ian.utils.logging import elapsed_ms, log_event
 
@@ -128,8 +129,7 @@ def send_startup_notification():
     if local_logging:
         return
     try:
-        tz_taipei = timezone(timedelta(hours=8))
-        timestamp = datetime.now(tz_taipei).strftime("%Y-%m-%d %H:%M:%S")
+        timestamp = datetime.now(TZ_TPE).strftime("%Y-%m-%d %H:%M:%S")
 
         message = (
             "```\n"

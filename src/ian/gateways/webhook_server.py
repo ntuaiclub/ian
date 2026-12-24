@@ -26,7 +26,7 @@ from linebot.v3.exceptions import InvalidSignatureError
 from ian.config import FB_VERIFY_TOKEN
 from ian.domain.time import TZ_TPE
 from ian.gateways import facebook_webhook, line_webhook
-from ian.infrastructure.health import build_platform_configuration
+from ian.infrastructure.platform_configuration import build_platform_configuration
 from ian.utils.logging import log_event
 
 app = Flask(__name__)

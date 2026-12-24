@@ -21,7 +21,9 @@
 import asyncio
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
+from mcp.types import CallToolResult, ImageContent, TextContent
 import pytest
 
 from ian.infrastructure.payload_mcp import client
@@ -29,6 +31,8 @@ from ian.infrastructure.payload_mcp import client
 from ian.infrastructure.payload_mcp.client import (
     PayloadMcpConfigurationError,
     PayloadMcpSchemaError,
+    PayloadMcpToolError,
+    PayloadMcpTransportError,
     StreamableHttpMcpToolCaller,
     parse_payload_documents,
 )
@@ -116,3 +120,49 @@ def test_streamable_caller_lists_tools_without_calling_application_tools(monkeyp
 
     assert tools == {"findUsers", "findEvents"}
     assert calls == ["initialize", "list_tools"]
+
+
+@pytest.mark.parametrize(
+    ("result", "expected"),
+    [
+        pytest.param(
+            CallToolResult(content=[
+                TextContent(type="text", text="first"),
+                ImageContent(type="image", data="", mimeType="image/png"),
+                TextContent(type="text", text="second"),
+            ]),
+            "first\nsecond",
+            id="text",
+        ),
+        pytest.param(CallToolResult(content=[]), PayloadMcpSchemaError, id="no-text"),
+        pytest.param(
+            CallToolResult(content=[], isError=True), PayloadMcpToolError, id="tool-error"
+        ),
+        pytest.param(
+            RuntimeError("private detail"), PayloadMcpTransportError, id="transport"
+        ),
+    ],
+)
+def test_streamable_caller_maps_tool_results_and_failures(monkeypatch, result, expected):
+    session = AsyncMock()
+    session.__aenter__.return_value = session
+    session.__aexit__.return_value = None
+    session.call_tool.side_effect = [result]
+
+    @asynccontextmanager
+    async def fake_streamable_http_client(*_args, **_kwargs):
+        yield object(), object(), None
+
+    monkeypatch.setattr(client, "streamable_http_client", fake_streamable_http_client)
+    monkeypatch.setattr(client, "ClientSession", lambda *_args, **_kwargs: session)
+    caller = StreamableHttpMcpToolCaller("https://example.test/mcp", "private-key", 1)
+
+    if isinstance(expected, str):
+        assert asyncio.run(caller.call_tool("findUsers", {"limit": 1})) == expected
+    else:
+        with pytest.raises(expected) as error:
+            asyncio.run(caller.call_tool("findUsers", {"limit": 1}))
+        assert "private" not in str(error.value)
+
+    session.initialize.assert_awaited_once()
+    session.call_tool.assert_awaited_once_with("findUsers", {"limit": 1})
