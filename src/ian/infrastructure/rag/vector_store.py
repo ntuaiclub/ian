@@ -74,20 +74,22 @@ def load_cached_store(source_hash: str, embeddings: Embeddings) -> FAISS | None:
 
 
 def save_store(store: FAISS, source_hash: str) -> None:
+    """Cache the store; the hash is present only while the index is complete."""
     try:
         FAISS_INDEX_DIR.mkdir(parents=True, exist_ok=True)
+        FAISS_HASH_FILE.unlink(missing_ok=True)
         store.save_local(str(FAISS_INDEX_DIR))
-        log_event(
-            "operation_completed",
-            "rag",
-            status="success",
-            operation="save_faiss_cache",
-        )
+        FAISS_HASH_FILE.write_text(source_hash)
     except Exception as error:
         _log_failure("save_faiss_cache", error)
+        return
 
-    CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    FAISS_HASH_FILE.write_text(source_hash)
+    log_event(
+        "operation_completed",
+        "rag",
+        status="success",
+        operation="save_faiss_cache",
+    )
 
 
 def move_store_to_gpu(store: FAISS) -> None:
