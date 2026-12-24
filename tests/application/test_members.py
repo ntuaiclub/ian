@@ -295,3 +295,32 @@ async def test_reminder_recipients_fail_on_unbound_subscription():
         await service.list_reminder_recipients(NOW)
 
     metrics.record_member_operation.assert_called_once_with("load", "failure")
+
+
+NEWER_MEMBERSHIP = Membership(id=999, user=10, tier=3, start_at=NOW - timedelta(hours=1))
+
+
+@pytest.mark.asyncio
+async def test_overlapping_memberships_alert_once_per_user():
+    user = make_user(tier=1)
+    user.memberships.append(NEWER_MEMBERSHIP)
+    operational_log = Mock(send_log=AsyncMock())
+    service = MemberService(FakeRepository([user]), operational_log=operational_log)
+
+    await service.find_user_by_platform(Platform.DISCORD, "discord-10")
+    await service.find_user_by_email(user.email)
+
+    operational_log.send_log.assert_awaited_once()
+    assert "110, 999" in operational_log.send_log.await_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_overlapping_memberships_use_latest_and_do_not_block_reminders():
+    overlapping = make_user(user_id=10, subscribe="discord")
+    overlapping.memberships.append(NEWER_MEMBERSHIP)
+    regular = make_user(user_id=11, subscribe="discord", discord_acc_id="discord-11")
+    service = MemberService(FakeRepository([overlapping, regular]))
+
+    recipients = await service.list_reminder_recipients(NOW)
+
+    assert [(r.user_id, int(r.tier)) for r in recipients] == [(10, 3), (11, 2)]
