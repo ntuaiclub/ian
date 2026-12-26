@@ -28,6 +28,7 @@ from ian.application.notifications import (
     deliver_message,
 )
 from ian.domain.events import Event
+from ian.domain.members import MemberTier
 
 
 class StaffPermissionError(PermissionError):
@@ -78,7 +79,8 @@ class MemberNotificationService:
             if self.events.can_access(event, int(recipient.tier))
         ]
 
-        message = self.events.format_event(event)
+        # Every recipient is an active member, so one message with the links fits them all.
+        message = self.events.format_event(event, MemberTier.LECTURE_EXPLORATION)
         if note.strip():
             message += f"\n\n附註：{note.strip()}"
 

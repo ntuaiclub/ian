@@ -77,7 +77,9 @@ async def event_retriever(
         )
 
         events = await event_service.search_events(query, int(tier))
-        return event_service.format_events(events) if events else "未找到可查看的活動資訊。"
+        if not events:
+            return "未找到可查看的活動資訊。"
+        return event_service.format_events(events, int(tier))
     except Exception as error:
         log_tool_failure("event_retriever", error, platform=platform, account_id=account_id)
         return "活動資料暫時無法取得，請稍後再試。"

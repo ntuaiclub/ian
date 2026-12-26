@@ -85,7 +85,7 @@ class DailyReminderService:
             if not visible_events:
                 continue
 
-            message = self.events.format_events(visible_events)
+            message = self.events.format_events(visible_events, int(recipient.tier))
             deliveries.append((recipient, message))
 
         if dry:
