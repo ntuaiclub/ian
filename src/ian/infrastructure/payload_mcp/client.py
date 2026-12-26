@@ -27,7 +27,13 @@ from typing import Any, Protocol, TypeVar
 import httpx
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
-from mcp.types import TextContent
+from mcp.types import (
+    CallToolRequest,
+    CallToolRequestParams,
+    CallToolResult,
+    ClientRequest,
+    TextContent,
+)
 
 
 _Result = TypeVar("_Result")
@@ -109,8 +115,14 @@ class StreamableHttpMcpToolCaller:
             ) from error
 
     async def call_tool(self, name: str, arguments: dict[str, Any]) -> str:
+        # ClientSession.call_tool also sends tools/list to validate structured output.
+        # Payload tools declare no output schema, so send only the call itself.
+        request = ClientRequest(
+            CallToolRequest(params=CallToolRequestParams(name=name, arguments=arguments))
+        )
         result = await self._run_session(
-            lambda session: session.call_tool(name, arguments), f"MCP tool {name}",
+            lambda session: session.send_request(request, CallToolResult),
+            f"MCP tool {name}",
         )
         if result.isError:
             raise PayloadMcpToolError(f"MCP tool {name} returned an error")

@@ -20,9 +20,11 @@
 
 import asyncio
 from contextlib import asynccontextmanager
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import httpx
 from mcp.types import CallToolResult, ImageContent, TextContent
 import pytest
 
@@ -147,7 +149,7 @@ def test_streamable_caller_maps_tool_results_and_failures(monkeypatch, result, e
     session = AsyncMock()
     session.__aenter__.return_value = session
     session.__aexit__.return_value = None
-    session.call_tool.side_effect = [result]
+    session.send_request.side_effect = [result]
 
     @asynccontextmanager
     async def fake_streamable_http_client(*_args, **_kwargs):
@@ -165,4 +167,36 @@ def test_streamable_caller_maps_tool_results_and_failures(monkeypatch, result, e
         assert "private" not in str(error.value)
 
     session.initialize.assert_awaited_once()
-    session.call_tool.assert_awaited_once_with("findUsers", {"limit": 1})
+    session.send_request.assert_awaited_once()
+
+
+def test_streamable_caller_calls_a_tool_without_listing_tools(monkeypatch):
+    methods = []
+
+    def respond(request):
+        message = json.loads(request.content)
+        methods.append(message["method"])
+        if message["method"] == "initialize":
+            result = {
+                "protocolVersion": message["params"]["protocolVersion"],
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "payload", "version": "1"},
+            }
+        elif message["method"] == "tools/call":
+            assert message["params"] == {"name": "findUsers", "arguments": {"limit": 1}}
+            result = {"content": [{"type": "text", "text": "found"}]}
+        else:
+            return httpx.Response(202)
+        return httpx.Response(
+            200, json={"jsonrpc": "2.0", "id": message["id"], "result": result}
+        )
+
+    http_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        client.httpx, "AsyncClient",
+        lambda **kwargs: http_client(transport=httpx.MockTransport(respond), **kwargs),
+    )
+    caller = StreamableHttpMcpToolCaller("https://example.test/mcp", "private-key", 5)
+
+    assert asyncio.run(caller.call_tool("findUsers", {"limit": 1})) == "found"
+    assert methods == ["initialize", "notifications/initialized", "tools/call"]
