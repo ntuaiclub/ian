@@ -22,6 +22,7 @@ from datetime import date, datetime, time, timedelta
 from typing import Protocol
 
 from ian.domain.events import Event, lexical_to_text
+from ian.domain.members import MemberTier
 from ian.domain.time import TZ_TPE
 
 
@@ -43,6 +44,14 @@ class EventService:
     @staticmethod
     def can_access(event: Event, viewer_tier: int) -> bool:
         return viewer_tier >= event.required_tier
+
+    @staticmethod
+    def can_access_materials(event: Event, viewer_tier: int) -> bool:
+        """Open Events share materials and recordings; others keep them for active members.
+
+        Staff set minimumTier to 0 to open an Event. An unset tier does not say so.
+        """
+        return event.minimumTier == 0 or viewer_tier > MemberTier.NON_MEMBER
 
     async def get_published_event_for_staff(self, event_id: int) -> Event | None:
         return await self.repository.find_by_id(event_id)
@@ -93,8 +102,8 @@ class EventService:
         ]
         return "\n".join(value for value in values if value).casefold()
 
-    @staticmethod
-    def format_event(event: Event) -> str:
+    @classmethod
+    def format_event(cls, event: Event, viewer_tier: int) -> str:
         local_start = event.startDate.astimezone(TZ_TPE)
         local_end = event.endDate.astimezone(TZ_TPE)
         weekdays = ("週一", "週二", "週三", "週四", "週五", "週六", "週日")
@@ -126,11 +135,15 @@ class EventService:
         if event.onlineURL:
             lines.append(f"線上連結：{event.onlineURL}")
 
-        lines.extend(
-            f"講義：{material.label} {material.url}" for material in event.materials
-        )
+        show_links = cls.can_access_materials(event, viewer_tier)
+        if show_links:
+            lines.extend(
+                f"講義：{material.label} {material.url}" for material in event.materials
+            )
+        elif event.materials:
+            lines.append("講義：僅提供有效社員")
         if event.videoURL:
-            lines.append(f"錄影：{event.videoURL}")
+            lines.append(f"錄影：{event.videoURL if show_links else '僅提供有效社員'}")
         lines.extend(f"照片：{media.url}" for media in event.eventMedia)
         if event.notes:
             lines.append(f"備註：{event.notes}")
@@ -138,5 +151,5 @@ class EventService:
         return "\n".join(lines)
 
     @classmethod
-    def format_events(cls, events: list[Event]) -> str:
-        return "\n\n".join(cls.format_event(event) for event in events)
+    def format_events(cls, events: list[Event], viewer_tier: int) -> str:
+        return "\n\n".join(cls.format_event(event, viewer_tier) for event in events)

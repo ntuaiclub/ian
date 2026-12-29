@@ -57,7 +57,8 @@ Application 不依賴 infrastructure、gateway 或外部 SDK。
   Repository 負責欄位 allowlist 與 schema 驗證，application 負責業務規則。
 - **身分綁定**：以已驗證 Email 與有效會籍綁定平台帳號；更新後讀回確認。
 - **活動權限**：依有效 Membership tier 與 Event `minimumTier` 判斷，
-  不採信使用者自述或模型推測的角色。
+  不採信使用者自述或模型推測的角色。`minimumTier` 為 0 的公開活動，講義與錄影
+  提供給所有人；其他活動（含未設定）只提供給有效社員。
 - **通知**：`notify_staff` 發至指定 Discord 幹部頻道；`notify_members` 限已綁定的
   `admin`／`check-in-staff` 使用者，依收件者的單一 `subscribe` 平台發送。
   `subscribe=null` 表示取消訂閱。

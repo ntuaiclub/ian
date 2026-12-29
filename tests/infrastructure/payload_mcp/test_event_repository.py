@@ -106,7 +106,7 @@ async def test_find_by_id_uses_event_allowlist_and_published_filter():
     assert json.loads(arguments["where"]) == {"_status": {"equals": "published"}}
 
 
-    formatted = EventService.format_event(event)
+    formatted = EventService.format_event(event, viewer_tier=0)
     assert "Ada" in formatted
     assert "https://example.com/meeting" in formatted
     assert "100" in formatted

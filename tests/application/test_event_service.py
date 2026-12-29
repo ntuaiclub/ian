@@ -92,10 +92,39 @@ async def test_search_events_matches_structured_and_lexical_text():
 
 
 def test_format_event_uses_taipei_details_and_omits_empty_optional_fields():
-    message = EventService.format_event(event(1, title="Event MCP"))
+    message = EventService.format_event(event(1, title="Event MCP"), viewer_tier=0)
 
     assert "Event MCP" in message
     assert "日期：2026-08-01 週六" in message
     assert "時間：19:00 - 21:00" in message
     assert "講者：Ada" in message
-    assert "地點：" not in message
+    for omitted in ("地點：", "講義：", "錄影："):
+        assert omitted not in message
+
+
+@pytest.mark.parametrize(
+    ("tier", "viewer_tier", "shows_links"),
+    [
+        pytest.param(0, 0, True, id="open-event-non-member"),
+        pytest.param(None, 0, False, id="unset-tier-non-member"),
+        pytest.param(None, 1, True, id="unset-tier-member"),
+        pytest.param(1, 1, True, id="members-event-member"),
+    ],
+)
+def test_format_event_shares_links_with_members_or_for_open_events(
+    tier, viewer_tier, shows_links
+):
+    item = Event.model_validate(
+        {
+            **event(1, tier=tier).model_dump(by_alias=True),
+            "materials": [{"id": "a", "label": "Slides", "url": "https://example.test/slides"}],
+            "videoURL": "https://example.test/recording",
+        }
+    )
+
+    message = EventService.format_event(item, viewer_tier)
+
+    assert ("講義：Slides https://example.test/slides" in message) is shows_links
+    assert ("錄影：https://example.test/recording" in message) is shows_links
+    assert ("講義：僅提供有效社員\n錄影：僅提供有效社員" in message) is not shows_links
+    assert ("https://" in message) is shows_links

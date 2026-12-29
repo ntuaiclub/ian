@@ -72,7 +72,8 @@ class EventsStub:
         return viewer_tier >= item.required_tier
 
     @staticmethod
-    def format_event(item):
+    def format_event(item, viewer_tier):
+        assert viewer_tier == MemberTier.LECTURE_EXPLORATION
         return item.title
 
 

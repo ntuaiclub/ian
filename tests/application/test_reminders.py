@@ -72,7 +72,7 @@ class EventsStub:
         return viewer_tier >= item.required_tier
 
     @staticmethod
-    def format_events(events):
+    def format_events(events, _viewer_tier):
         return "|".join(item.title for item in events)
 
 
