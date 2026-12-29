@@ -25,8 +25,6 @@ from ian.domain.events import Event, lexical_to_text
 from ian.domain.members import MemberTier
 from ian.domain.time import TZ_TPE
 
-MEMBERS_ONLY = "僅提供有效社員"
-
 
 class EventRepository(Protocol):
     async def find_by_id(self, event_id: int) -> Event | None: ...
@@ -143,9 +141,9 @@ class EventService:
                 f"講義：{material.label} {material.url}" for material in event.materials
             )
         elif event.materials:
-            lines.append(f"講義：{MEMBERS_ONLY}")
+            lines.append("講義：僅提供有效社員")
         if event.videoURL:
-            lines.append(f"錄影：{event.videoURL if show_links else MEMBERS_ONLY}")
+            lines.append(f"錄影：{event.videoURL if show_links else '僅提供有效社員'}")
         lines.extend(f"照片：{media.url}" for media in event.eventMedia)
         if event.notes:
             lines.append(f"備註：{event.notes}")
