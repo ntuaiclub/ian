@@ -249,8 +249,8 @@ def _build_system_content(request: QueuedRequest) -> str:
     member = request.member
     if member is None:
         return content
-    if note := (member.personal_prompt or "").strip():
-        content += f"\nUser note：{note}"
+    if personality := (member.personal_prompt or "").strip():
+        content += f"\nUser personality：{personality}"
     if member.subscribe:
         content += f"\nUser subscribe：{member.subscribe}"
     return content
