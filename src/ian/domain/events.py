@@ -26,10 +26,6 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, field_validator, model_validator
 
 
-class EventSchemaError(ValueError):
-    """Raised when an Event document violates Ian's data contract."""
-
-
 def _normalize_optional_text(value: str | None) -> str | None:
     if value is None:
         return None

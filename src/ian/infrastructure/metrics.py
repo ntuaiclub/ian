@@ -81,7 +81,6 @@ INSTRUMENTS = {
 }
 
 _meter_provider: MeterProvider | None = None
-_in_memory_reader: InMemoryMetricReader | None = None
 
 _DURATION_HISTOGRAMS = (
     "ian.gateway.request.duration",
@@ -205,7 +204,7 @@ def configure_metrics(
     export_interval_millis: int = 60_000,
 ) -> MeterProvider:
     """Configure one process-wide provider without requiring a backend."""
-    global _in_memory_reader, _meter_provider
+    global _meter_provider
 
     if _meter_provider is not None:
         return _meter_provider
@@ -219,8 +218,7 @@ def configure_metrics(
     )
 
     if normalized_exporter == "none":
-        _in_memory_reader = InMemoryMetricReader()
-        readers = [_in_memory_reader]
+        readers = [InMemoryMetricReader()]
     elif normalized_exporter == "otlp":
         otlp_exporter = OTLPMetricExporter(
             endpoint=endpoint,
@@ -243,7 +241,3 @@ def configure_metrics(
     metrics.set_meter_provider(provider)
     _meter_provider = provider
     return provider
-
-
-def get_in_memory_metric_reader() -> InMemoryMetricReader | None:
-    return _in_memory_reader
