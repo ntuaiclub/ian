@@ -26,7 +26,7 @@ import pytest
 
 from ian.application.members import MemberService
 from ian.application.metrics import ApplicationMetrics
-from ian.domain.members import MemberDataError, Membership, Platform, User
+from ian.domain.members import Membership, Platform, User
 
 
 NOW = datetime(2026, 7, 18, 12, tzinfo=timezone.utc)
@@ -284,17 +284,28 @@ async def test_reminder_recipients_use_each_users_single_platform():
 
 
 @pytest.mark.asyncio
-async def test_reminder_recipients_fail_on_unbound_subscription():
+async def test_reminder_recipients_skip_and_report_unbound_subscription():
     metrics = Mock()
+    operational_log = Mock(send_log=AsyncMock())
     service = MemberService(
-        FakeRepository([make_user(subscribe="line", line_acc_id=None)]),
+        FakeRepository(
+            [
+                make_user(subscribe="line", line_acc_id=None),
+                make_user(user_id=11, subscribe="discord"),
+            ]
+        ),
         metrics,
+        operational_log=operational_log,
     )
 
-    with pytest.raises(MemberDataError):
-        await service.list_reminder_recipients(NOW)
+    recipients = await service.list_reminder_recipients(NOW)
 
-    metrics.record_member_operation.assert_called_once_with("load", "failure")
+    assert [recipient.user_id for recipient in recipients] == [11]
+    operational_log.send_log.assert_awaited_once()
+    assert "使用者 10 " in operational_log.send_log.await_args.args[0]
+    metrics.record_member_operation.assert_called_once_with(
+        "load", "success", loaded_count=1
+    )
 
 
 NEWER_MEMBERSHIP = Membership(id=999, user=10, tier=3, start_at=NOW - timedelta(hours=1))

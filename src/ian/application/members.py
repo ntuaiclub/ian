@@ -295,6 +295,24 @@ class MemberService:
 
         return OperationResult(True, "已更新使用者個人備註。")
 
+    async def _report_unbound_subscription(
+        self, user: User, platform: Platform
+    ) -> None:
+        log_event(
+            "unbound_subscription_skipped",
+            "member_service",
+            level="warning",
+            status="degraded",
+            user_id=user.id,
+            platform=platform.value,
+        )
+
+        if self.operational_log is not None:
+            await self.operational_log.send_log(
+                f"⚠️ 使用者 {user.id} 訂閱了未綁定的平台 {platform.value}，"
+                "已略過該使用者的提醒"
+            )
+
     async def list_reminder_recipients(
         self,
         now: datetime | None = None,
@@ -313,9 +331,8 @@ class MemberService:
 
                 account_id = getattr(user, subscribed_platform.account_field)
                 if not account_id:
-                    raise MemberDataError(
-                        f"user {user.id} subscribes to an unbound platform"
-                    )
+                    await self._report_unbound_subscription(user, subscribed_platform)
+                    continue
 
                 recipients.append(
                     ReminderRecipient(
