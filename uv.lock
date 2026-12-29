@@ -480,45 +480,6 @@ wheels = [
 ]
 
 [[package]]
-name = "google-api-core"
-version = "2.46.2"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "google-auth" },
-    { name = "googleapis-common-protos" },
-    { name = "opentelemetry-api" },
-    { name = "proto-plus" },
-    { name = "protobuf" },
-    { name = "requests" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/32/28/cf3f3082e69cb8aaa230a67fd0c346e9147ae362584497ac971b6799f646/google_api_core-2.46.2.tar.gz", hash = "sha256:5904871e1779d85dbf44768ec8f3927c736816bc4a18ad824e2aa18e9e91623f", size = 319589, upload-time = "2026-12-15T19:27:28.25Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/e4/ba/f6f9d5efbf4ee7dc82568fdb13c5090a8b914c18766692e8226830302231/google_api_core-2.46.2-py3-none-any.whl", hash = "sha256:5bd3274bbd7fdb4c4d0cf423da10afa0b9aa100d012cc4921757e1b74ee2eb9a", size = 235192, upload-time = "2026-12-15T19:27:10.555Z" },
-]
-
-[package.optional-dependencies]
-grpc = [
-    { name = "grpcio" },
-    { name = "grpcio-status" },
-]
-
-[[package]]
-name = "google-api-python-client"
-version = "2.204.1"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "google-api-core" },
-    { name = "google-auth" },
-    { name = "google-auth-httplib2" },
-    { name = "httplib2" },
-    { name = "uritemplate" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/7c/e3/a1183f0ad986e18615ceab97436b00ad7ebef44465f02235733063dba448/google_api_python_client-2.204.1.tar.gz", hash = "sha256:3ceead4353da46a8f9ee8b72e8685a548e9def14ccb4bb98b53d5f869c2f2391", size = 16646705, upload-time = "2026-12-10T21:31:09.937Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/ab/79/c666d78500986c50dea502d92495496711a32b3627371349a164aa0e07d1/google_api_python_client-2.204.1-py3-none-any.whl", hash = "sha256:26012074fbe9191b93f910d57083be17dfa9ba9a7da6382466058a3e175873a1", size = 17243455, upload-time = "2026-12-10T21:31:06.666Z" },
-]
-
-[[package]]
 name = "google-auth"
 version = "2.63.7"
 source = { registry = "https://pypi.org/simple" }
@@ -534,48 +495,6 @@ wheels = [
 [package.optional-dependencies]
 requests = [
     { name = "requests" },
-]
-
-[[package]]
-name = "google-auth-httplib2"
-version = "0.4.4"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "google-auth" },
-    { name = "httplib2" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/bb/6d/a511ca64d5412850e351bdec6bb224e5090749bd85c186135e8fdb4fd85a/google_auth_httplib2-0.4.4.tar.gz", hash = "sha256:b931de392c20cfaa351cd789274922bd8cdc001e0e9e96de31b39d71347f8e16", size = 11221, upload-time = "2026-10-01T18:14:25.38Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/de/ea/27cf5d623efdc1cdb2632b4c872ac5092cd3895671ba1d5004e73c3f1a7c/google_auth_httplib2-0.4.4-py3-none-any.whl", hash = "sha256:bbe5d7b2401bb3a4017f4720e1e91bd273ab9a2bb60b84e65edbc0de127852da", size = 9542, upload-time = "2026-10-01T18:07:31.699Z" },
-]
-
-[[package]]
-name = "google-cloud-core"
-version = "2.9.2"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "google-api-core" },
-    { name = "google-auth" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/24/ef/bfeba5c01ed5cff4b768c98f1911fa568eaef15ef5785813123ce67d71ff/google_cloud_core-2.9.2.tar.gz", hash = "sha256:e89f2fc35ceae247803940c17fec20ee447a270f4f945a1d44c708c392adf49b", size = 47203, upload-time = "2026-12-15T19:27:25.491Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/1c/76/bd3cf09cc3e5f82d2276fde7865b3c82ea3f1df90db8541429f08ba633b3/google_cloud_core-2.9.2-py3-none-any.whl", hash = "sha256:d4e66eff6820044cf239ee5782eaa3f21f39833fab8061c2ac811141efbbd23a", size = 36576, upload-time = "2026-12-15T19:27:06.735Z" },
-]
-
-[[package]]
-name = "google-cloud-modelarmor"
-version = "0.7.5"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "google-api-core", extra = ["grpc"] },
-    { name = "google-auth" },
-    { name = "grpcio" },
-    { name = "proto-plus" },
-    { name = "protobuf" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/02/8e/2d5906ecead11480169879ad73c388a05a48ef283a1561f66898e051c785/google_cloud_modelarmor-0.7.5.tar.gz", hash = "sha256:a4d80b5d07c00af2b8a100ea75302fe37895ea338858b042b69fb5daa4f5f317", size = 173242, upload-time = "2026-11-05T18:40:16.17Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/25/bd/6fa6321af55823881ec8da0a312328bdf29bb3c7cb482eb74541496f819a/google_cloud_modelarmor-0.7.5-py3-none-any.whl", hash = "sha256:b32158c0b2b9cf300aa31e42f789e9c0d379623343d8ae8695508140471e5334", size = 148691, upload-time = "2026-11-05T18:39:28.243Z" },
 ]
 
 [[package]]
@@ -633,20 +552,6 @@ wheels = [
 ]
 
 [[package]]
-name = "grpcio-status"
-version = "1.86.1"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "googleapis-common-protos" },
-    { name = "grpcio" },
-    { name = "protobuf" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/e2/94/b48d5848eea3a32dc2d6eac05c480ffe012583824fdf3f46f32916ffb38e/grpcio_status-1.86.1.tar.gz", hash = "sha256:5b2db9f937f6994e199accd8eff1fc704a03100107b68c5cae2b8ef918c612d7", size = 14642, upload-time = "2026-12-14T19:11:48.592Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/1b/2b/bc2b969d0c1ec36637a288db4cf2835e4b1f425481d0fff64ae3a4fe4936/grpcio_status-1.86.1-py3-none-any.whl", hash = "sha256:024a580dd74ff365d81cdba29a569ada3df796c012821f89e22301421bef7579", size = 15376, upload-time = "2026-12-14T19:11:34.838Z" },
-]
-
-[[package]]
 name = "h11"
 version = "0.16.0"
 source = { registry = "https://pypi.org/simple" }
@@ -695,18 +600,6 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/5b/0a/1876043c01e3b70e99f7191e7ee27d7814ce78c53bbd45192fe49b4b1f1d/httpcore2-2.18.1.tar.gz", hash = "sha256:102fedc5041ea203b7776445c5a3a41566d8225b030a4bb33cd9c7486645cd5e", size = 72736, upload-time = "2026-12-07T12:51:55.224Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/3a/99/f09b0debe5548a1c72bda118309d664b281d463670d7afc54094e21784ab/httpcore2-2.18.1-py3-none-any.whl", hash = "sha256:7efa2a2bb6ee1c499859276252e65083b7ac434f9781a96c9a6d7178b9eec252", size = 87299, upload-time = "2026-12-07T12:51:52.188Z" },
-]
-
-[[package]]
-name = "httplib2"
-version = "0.32.1"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "pyparsing" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/93/da/affa4b2adc11468c7d88d9b4258cac432479046edcf212284b55d4528593/httplib2-0.32.1.tar.gz", hash = "sha256:37900eb8a74576bd99fc39ae1dc8409f95f965d45b56cbcb2194bb55f58a90e1", size = 255012, upload-time = "2026-10-28T10:22:02.139Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/9c/47/1d02221cde942fdd7a4ce4a940682e0b054534215ab02ffdee4955e4d66c/httplib2-0.32.1-py3-none-any.whl", hash = "sha256:82e7a6ab08fcb27879864ddf63dbb529fb032ca336c331cb1597d6dd8b47c92e", size = 92277, upload-time = "2026-10-28T10:21:57.1Z" },
 ]
 
 [[package]]
@@ -790,7 +683,6 @@ dependencies = [
     { name = "langchain" },
     { name = "langchain-community" },
     { name = "langchain-core" },
-    { name = "langchain-google-community" },
     { name = "langchain-google-genai" },
     { name = "langchain-huggingface" },
     { name = "langchain-mcp-adapters" },
@@ -807,7 +699,6 @@ dependencies = [
     { name = "python-dotenv" },
     { name = "requests" },
     { name = "sentence-transformers" },
-    { name = "sse-starlette" },
     { name = "starlette" },
     { name = "torch", version = "2.15.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "sys_platform == 'darwin'" },
     { name = "torch", version = "2.15.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "sys_platform != 'darwin'" },
@@ -834,7 +725,6 @@ requires-dist = [
     { name = "langchain" },
     { name = "langchain-community" },
     { name = "langchain-core" },
-    { name = "langchain-google-community" },
     { name = "langchain-google-genai" },
     { name = "langchain-huggingface" },
     { name = "langchain-mcp-adapters" },
@@ -851,7 +741,6 @@ requires-dist = [
     { name = "python-dotenv" },
     { name = "requests" },
     { name = "sentence-transformers" },
-    { name = "sse-starlette" },
     { name = "starlette" },
     { name = "torch", index = "https://download.pytorch.org/whl/cpu" },
     { name = "typer" },
@@ -1101,28 +990,6 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/d9/4b/bf36b942e66edc5431fca80d1530a57957fff819d6c3494fce8373d52493/langchain_core-1.9.5.tar.gz", hash = "sha256:85b500f1b685dcd2999b4a34e5764d46f2bcd51c8c1266e1157f61dc8169b7a2", size = 1040486, upload-time = "2026-12-14T21:09:32.574Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/7b/8f/1041557ebf6acb3a9e11e802216e2a79479a951409165fa11eb0f46a2b36/langchain_core-1.9.5-py3-none-any.whl", hash = "sha256:4547d020187d68b430185647b6ab07ae9005a422e42e4d7198b50b9e4e33be3f", size = 597468, upload-time = "2026-12-14T21:09:31.089Z" },
-]
-
-[[package]]
-name = "langchain-google-community"
-version = "5.2.0"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "aiohttp" },
-    { name = "google-api-core" },
-    { name = "google-api-python-client" },
-    { name = "google-cloud-core" },
-    { name = "google-cloud-modelarmor" },
-    { name = "grpcio" },
-    { name = "langchain" },
-    { name = "langchain-core" },
-    { name = "langgraph" },
-    { name = "numpy" },
-    { name = "requests" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/c7/39/7fab230bb27e38b7d924b673858db2d072bdd637b869dd716f509d16a757/langchain_google_community-5.2.0.tar.gz", hash = "sha256:769f00d2e594b5a3e1828550e4c105d0541314c29835b44c088c02894876f056", size = 990564, upload-time = "2026-12-15T15:58:27.625Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/39/82/4b83474850f5bfbd51afdbdbd0c253414acae08d3d93283bc2b2557d803e/langchain_google_community-5.2.0-py3-none-any.whl", hash = "sha256:b3297ef4ecc2dd62d5992a0b2b523f31f9acda5361dd5cf3ae87c91e3273e29d", size = 169207, upload-time = "2026-12-15T15:58:26.541Z" },
 ]
 
 [[package]]
@@ -1683,18 +1550,6 @@ wheels = [
 ]
 
 [[package]]
-name = "proto-plus"
-version = "1.29.0"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "protobuf" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/46/70/783e33ffbb4466cc154a94f79b869b92a451e2bd45605054e68ff68b7af6/proto_plus-1.29.0.tar.gz", hash = "sha256:cfb4e62ad7e13dd18f346cabbda00cab39930d36a05791fd81ddb074d6ee884f", size = 58592, upload-time = "2026-09-29T19:26:15.963Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/b1/05/a3ef5b1161498e7b5a2a60288a9cf41b9149e94555423a43ec536737ac1a/proto_plus-1.29.0-py3-none-any.whl", hash = "sha256:8acd070469a7aaf43f440b022ef9757c8cac1a9f866e933f59ae98669ddc6c8b", size = 50786, upload-time = "2026-09-29T19:25:50.409Z" },
-]
-
-[[package]]
 name = "protobuf"
 version = "7.37.0"
 source = { registry = "https://pypi.org/simple" }
@@ -1832,15 +1687,6 @@ wheels = [
 [package.optional-dependencies]
 crypto = [
     { name = "cryptography" },
-]
-
-[[package]]
-name = "pyparsing"
-version = "3.3.4"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/c7/e0/19c8f1e51bdf2c0d288cf7a626aaec489fe1f523510b9a2844bbbc36b74e/pyparsing-3.3.4.tar.gz", hash = "sha256:dc235457bb2f8ec8dd7c902195634c4287a65c7a8cd616570a530538299fc260", size = 1058047, upload-time = "2026-12-16T03:21:24.356Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/ec/8b/ce4d6756098c77d74e9a6d7c9c3f705d72c66f9e05f4af7a0305c6a2dbb3/pyparsing-3.3.4-py3-none-any.whl", hash = "sha256:908d480b884e4c8418067f47abf4c4a90ac920b2b4e9436d6ca18080337b2dac", size = 124815, upload-time = "2026-12-16T03:21:23.247Z" },
 ]
 
 [[package]]
@@ -2466,15 +2312,6 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/7a/29/6a1391d31cd00ff9e927215a224a880e1e84e826b64ba80a499e51c074d8/tzdata-2026.6.tar.gz", hash = "sha256:85d2cd9c09f81f0bb29db27759fc83af4f1e620efb814f8c5bf8b4cc4feece6d", size = 201017, upload-time = "2026-10-28T09:57:09.137Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/0a/66/9a06c2227fedfd4919f0eaaa8b94377d9730882a7e4f95823c9a331ab5e1/tzdata-2026.6-py2.py3-none-any.whl", hash = "sha256:0a10eec6e13ef16b627fabed9a5f2ba61a62b1c67f327305f4e7e412a70b4aec", size = 348210, upload-time = "2026-10-28T09:57:07.276Z" },
-]
-
-[[package]]
-name = "uritemplate"
-version = "4.2.0"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/98/60/f174043244c5306c9988380d2cb10009f91563fc4b31293d27e17201af56/uritemplate-4.2.0.tar.gz", hash = "sha256:480c2ed180878955863323eea31b0ede668795de182617fef9c6ca09e6ec9d0e", size = 33267, upload-time = "2025-06-02T15:12:06.318Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/a9/99/3ae339466c9183ea5b8ae87b34c0b897eda475d2aec2307cae60e5cd4f29/uritemplate-4.2.0-py3-none-any.whl", hash = "sha256:962201ba1c4edcab02e60f9a0d3821e82dfc5d2d6662a21abd533879bdb8a686", size = 11488, upload-time = "2025-06-02T15:12:03.405Z" },
 ]
 
 [[package]]

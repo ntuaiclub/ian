@@ -68,25 +68,6 @@ along with Ian. If not, see <https://www.gnu.org/licenses/>.
 -->
 """
 
-SIDECAR_HEADER = """SPDX-License-Identifier: GPL-3.0-or-later
-
-Copyright (c) 2026 NTU AI Club
-
-This file is part of Ian, an open-source AI agent framework developed
-and maintained by NTU AI Club.
-
-Ian is licensed under the GNU General Public License, either version 3
-of the License, or (at your option) any later version.
-
-Ian is distributed in the hope that it will be useful,
-but WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
-See the GNU General Public License for more details.
-
-You should have received a copy of the GNU General Public License
-along with Ian. If not, see <https://www.gnu.org/licenses/>.
-"""
-
 OLD_HASH_HEADER = (
     "# SPDX-FileCopyrightText: 2026 NTU AI Club\n"
     "# SPDX-License-Identifier: GPL-3.0-or-later\n"
@@ -136,13 +117,6 @@ def header_for(path: Path) -> str | None:
     if path.name in HEADER_COMMENT_NAMES or path.suffix in HEADER_COMMENT_SUFFIXES:
         return HASH_HEADER
     return None
-
-
-def has_license_metadata(text: str) -> bool:
-    return (
-        "SPDX-License-Identifier: GPL-3.0-or-later" in text
-        and "Copyright (c) 2026 NTU AI Club" in text
-    )
 
 
 def strip_known_header(text: str) -> str:

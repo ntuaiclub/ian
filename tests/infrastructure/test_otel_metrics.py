@@ -32,7 +32,6 @@ from ian.infrastructure import metrics as metrics_module
 from ian.infrastructure.metrics import (
     build_application_metrics,
     configure_metrics,
-    get_in_memory_metric_reader,
 )
 
 
@@ -104,14 +103,12 @@ def test_in_flight_and_end_to_end_latency_are_measured_before_and_after_delivery
         provider.shutdown()
 
 
-def test_configure_metrics_uses_in_memory_reader_without_backend(monkeypatch):
+def test_configure_metrics_sets_resource_without_backend(monkeypatch):
     monkeypatch.setattr(metrics_module, "_meter_provider", None)
-    monkeypatch.setattr(metrics_module, "_in_memory_reader", None)
     monkeypatch.setattr(metrics_module.metrics, "set_meter_provider", lambda provider: None)
 
     provider = configure_metrics("ian-test", exporter="none")
 
-    assert get_in_memory_metric_reader() is not None
     assert provider._sdk_config.resource.attributes["service.name"] == "ian-test"
     assert provider._sdk_config.resource.attributes["service.namespace"] == "ian"
     provider.shutdown()
