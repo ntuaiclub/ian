@@ -24,6 +24,7 @@ import asyncio
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime
+import json
 from queue import Queue
 import time
 from typing import Any
@@ -249,8 +250,9 @@ def _build_system_content(request: QueuedRequest) -> str:
     member = request.member
     if member is None:
         return content
-    if personality := (member.personal_prompt or "").strip():
-        content += f"\nUser personality：{personality}"
+    if personality := " ".join((member.personal_prompt or "").split()):
+        # Members control this text: a JSON string stays on one line and escapes quotes.
+        content += f"\nUser personality：{json.dumps(personality, ensure_ascii=False)}"
     if member.subscribe:
         content += f"\nUser subscribe：{member.subscribe}"
     return content
