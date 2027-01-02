@@ -506,3 +506,42 @@ def test_ask_does_not_record_history_when_a_later_chunk_fails(monkeypatch):
 
     assert attempted_lengths == [2000, 2000, 2000, 9]
     assert history_calls == []
+
+
+@pytest.mark.parametrize(
+    "guild_id, channel_id, parent_id, expected",
+    [
+        (1, "10", None, True),
+        (1, "99", None, False),
+        (1, "55", "10", True),
+        (None, "99", None, True),
+    ],
+)
+def test_channel_allowed_respects_allowlist(monkeypatch, guild_id, channel_id, parent_id, expected):
+    monkeypatch.setattr(discord_bot, "ALLOWED_DISCORD_CHANNELS", ["10"])
+    interaction = SimpleNamespace(
+        guild_id=guild_id,
+        channel_id=channel_id,
+        channel=SimpleNamespace(parent_id=parent_id),
+    )
+
+    assert discord_bot._channel_allowed(interaction) is expected
+
+
+def test_answer_question_rejects_disallowed_channel(monkeypatch):
+    monkeypatch.setattr(discord_bot, "ALLOWED_DISCORD_CHANNELS", ["10"])
+    sent = []
+
+    async def send_message(message, *, ephemeral):
+        sent.append((message, ephemeral))
+
+    interaction = SimpleNamespace(
+        guild_id=1,
+        channel_id="99",
+        channel=None,
+        response=SimpleNamespace(send_message=send_message),
+    )
+
+    asyncio.run(discord_bot._answer_question(interaction, "hi", source="slash_command"))
+
+    assert sent == [("Ian is not enabled in this channel.", True)]
