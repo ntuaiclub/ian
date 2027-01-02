@@ -155,6 +155,7 @@ class MemberService:
         account_id: str,
         now: datetime | None = None,
     ) -> MemberTier:
+        """Raise when the lookup fails, so callers never mistake it for a non-member."""
         try:
             user = await self.find_user_by_platform(platform, account_id)
             return user.effective_tier(now) if user else MemberTier.NON_MEMBER
@@ -170,7 +171,7 @@ class MemberService:
                 operation="get_member_tier",
                 error=error,
             )
-            return MemberTier.NON_MEMBER
+            raise
 
     async def is_staff(
         self,
