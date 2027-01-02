@@ -25,7 +25,7 @@ from discord.ext import commands
 
 from ian.application.gateway_request import GatewayRequest
 from ian.bootstrap import get_application
-from ian.config import DISCORD_BOT_TOKEN
+from ian.config import ALLOWED_DISCORD_CHANNELS, DISCORD_BOT_TOKEN
 from ian.domain.members import Platform, User
 from ian.domain.messages import split_message_chunks
 from ian.utils.logging import elapsed_ms, log_event
@@ -71,7 +71,18 @@ async def _find_member(
         return None
 
 
+def _channel_allowed(interaction) -> bool:
+    if not ALLOWED_DISCORD_CHANNELS or getattr(interaction, "guild_id", None) is None:
+        return True
+    channel = getattr(interaction, "channel", None)
+    ids = {str(interaction.channel_id), str(getattr(channel, "parent_id", None))}
+    return bool(ids & set(ALLOWED_DISCORD_CHANNELS))
+
+
 async def _answer_question(interaction: discord.Interaction, prompt: str, *, source: str):
+    if not _channel_allowed(interaction):
+        await interaction.response.send_message("Ian is not enabled in this channel.", ephemeral=True)
+        return
     user = _require_user(interaction)
     observation = GatewayRequest(metrics_service, "discord")
     started_at = observation.started_at
