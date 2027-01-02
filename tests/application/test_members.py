@@ -100,16 +100,16 @@ class FakeRepository:
 
 
 @pytest.mark.asyncio
-async def test_member_tier_lookup_failure_is_fail_closed_and_observable(capsys):
+async def test_member_tier_lookup_failure_is_raised_and_observable(capsys):
     repository = Mock(
         find_user_by_platform=AsyncMock(side_effect=ConnectionError("private detail"))
     )
     sink = Mock()
     service = MemberService(repository, ApplicationMetrics(sink))
 
-    tier = await service.get_member_tier("LINE", "private account", NOW)
+    with pytest.raises(ConnectionError):
+        await service.get_member_tier("LINE", "private account", NOW)
 
-    assert int(tier) == 0
     sink.increment.assert_called_once_with(
         "ian.member.operations",
         attributes={"operation": "lookup", "outcome": "degraded"},

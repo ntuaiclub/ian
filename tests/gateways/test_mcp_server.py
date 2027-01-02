@@ -219,6 +219,20 @@ def test_mcp_http_calls_preserve_request_correlation_and_isolate_context(
     } == sources
 
 
+def test_event_retriever_reports_failed_member_lookup_as_unavailable(monkeypatch):
+    search = AsyncMock()
+    monkeypatch.setattr(
+        mcp_tools.member_service, "repository",
+        SimpleNamespace(find_user_by_platform=AsyncMock(side_effect=TimeoutError)),
+    )
+    monkeypatch.setattr(mcp_tools.event_service, "search_events", search)
+
+    message = _run(mcp_tools.event_retriever("MCP"))
+
+    assert message == "活動資料暫時無法取得，請稍後再試。"
+    search.assert_not_awaited()
+
+
 @pytest.mark.parametrize("source", [None, "private-platform"])
 def test_direct_mcp_calls_use_unknown_source_without_trusting_tool_arguments(
     monkeypatch, capsys, source,
